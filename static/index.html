@@ -144,6 +144,11 @@
 
   <aside class="rightbar">
     <div class="box">
+      <h4>🎯 本次任务推荐切换档位</h4>
+      <div id="tierAdvice" style="color:#fde68a;line-height:1.6;">选择任务后显示对应客户端档位建议</div>
+    </div>
+
+    <div class="box">
       <h4>📋 一键复制三端接单口令（0风险 MCP）</h4>
       <div style="color:var(--muted);">点击复制到对应官方插件粘贴即可同步回复到左侧面板：</div>
       <button onclick="copyPrompt('gemini')">🔵 复制给 Gemini (Antigravity)</button>
@@ -191,10 +196,18 @@
     <textarea id="ntDesc" rows="4" placeholder="详细描述你的需求与验收标准..."></textarea>
     <label style="font-size:12px;color:var(--muted);margin-bottom:-6px;">目标代码项目目录（选填：纯问答/讨论留空即可，改具体代码项目时再填路径）</label>
     <input id="ntWs" value="" placeholder="例如 D:\gravity\project\my-app（留空则不绑定代码仓库）" />
-    <div style="display:flex;gap:12px;align-items:center;font-size:13px;">
+    <div style="display:flex;gap:12px;align-items:center;font-size:13px;flex-wrap:wrap;">
       <label><input type="radio" name="ntMode" value="council" checked /> 三 AI 自主协商分工</label>
       <label><input type="radio" name="ntMode" value="single" /> 单 AI 快速执行</label>
       <label><input type="checkbox" id="ntGit" checked /> 批准时自动建 Git 安全分支</label>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;font-size:13px;">
+      <span style="color:var(--muted);">推荐模型档位：</span>
+      <select id="ntTier" style="flex:1;">
+        <option value="fast">⚡ 轻量省流（小改动/问答：Hydrogen · Haiku · Codex-mini）</option>
+        <option value="standard" selected>⚖️ 主力工程（默认开发/审查：Neon · Sonnet · Codex）</option>
+        <option value="deep">🧠 深度攻坚（大架构/疑难Bug：Carbon · Opus · Codex-High）</option>
+      </select>
     </div>
     <div style="display:flex;justify-content:flex-end;gap:8px;">
       <button onclick="closeModal('newTaskModal')">取消</button>
@@ -232,6 +245,12 @@ const STATUS_CN = {
   PAUSED_QUOTA: '⚠️ 额度耗尽待换人',
   PAUSED_NETWORK: '🔌 断网熔断暂停',
   DONE: '✅ 已完成'
+};
+
+const TIER_ADVICE = {
+  fast: '⚡ <b>轻量省流</b><br/>• Gemini：切 <b>Hydrogen</b><br/>• Claude：切 <b>Haiku / Sonnet(低)</b><br/>• GPT/Codex：切 <b>轻量快速档</b>',
+  standard: '⚖️ <b>主力工程</b><br/>• Gemini：切 <b>Neon (Medium)</b><br/>• Claude：切 <b>Sonnet</b><br/>• GPT/Codex：切 <b>标准主力档</b>',
+  deep: '🧠 <b>深度攻坚</b><br/>• Gemini：切 <b>Carbon (High)</b><br/>• Claude：切 <b>Opus</b><br/>• GPT/Codex：切 <b>高推理档</b>'
 };
 
 function toast(msg) {
@@ -325,6 +344,7 @@ function renderTask(t) {
   document.getElementById('rImp').textContent = t.implementer || '待定';
   document.getElementById('rRev').textContent = t.reviewer || '待定';
   document.getElementById('tWs').textContent = t.workspace_path || '未绑定（纯讨论/方案任务）';
+  document.getElementById('tierAdvice').innerHTML = TIER_ADVICE[t.model_tier || 'standard'] || TIER_ADVICE.standard;
 
   // Approval Gate bar
   const gateBar = document.getElementById('gateBar');
@@ -406,11 +426,12 @@ async function createTask() {
   const description = document.getElementById('ntDesc').value.trim();
   const workspace_path = document.getElementById('ntWs').value.trim();
   const mode = document.querySelector('input[name="ntMode"]:checked').value;
+  const model_tier = document.getElementById('ntTier').value;
   const use_git_branch = document.getElementById('ntGit').checked;
   if (!title || !description) return toast('请填写标题和需求描述');
   const t = await api('/api/tasks', {
     method: 'POST',
-    body: JSON.stringify({ title, description, workspace_path, mode, use_git_branch })
+    body: JSON.stringify({ title, description, workspace_path, mode, model_tier, use_git_branch })
   });
   closeModal('newTaskModal');
   document.getElementById('ntTitle').value = '';

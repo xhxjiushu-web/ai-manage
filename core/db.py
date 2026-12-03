@@ -120,6 +120,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 description TEXT NOT NULL,
                 workspace_path TEXT NOT NULL DEFAULT 'D:\\gravity\\project',
                 mode TEXT NOT NULL DEFAULT 'council',
+                model_tier TEXT NOT NULL DEFAULT 'standard',
                 use_git_branch INTEGER NOT NULL DEFAULT 1,
                 git_branch TEXT DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'NEGOTIATING',
@@ -185,6 +186,10 @@ def init_db(db_path: Path = DB_PATH) -> None:
             );
             """
         )
+        # Lightweight migration for existing DBs missing model_tier
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+        if "model_tier" not in cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN model_tier TEXT NOT NULL DEFAULT 'standard'")
 
 
 def purge_expired_locks(conn: sqlite3.Connection) -> None:
@@ -203,6 +208,7 @@ def create_task(
     description: str,
     workspace_path: str = "",
     mode: str = "council",
+    model_tier: str = "standard",
     use_git_branch: bool = True,
     single_agent: str = "",
     db_path: Path = DB_PATH,
@@ -211,6 +217,7 @@ def create_task(
     ts = now_str()
     ws = (workspace_path or "").strip()
     m = "single" if mode == "single" else "council"
+    tier = model_tier if model_tier in ("fast", "standard", "deep") else "standard"
     status = "NEGOTIATING"
     commander = implementer = reviewer = assignee = ""
     if m == "single" and single_agent:
@@ -224,15 +231,16 @@ def create_task(
         cur = conn.execute(
             """
             INSERT INTO tasks
-                (title, description, workspace_path, mode, use_git_branch, status,
+                (title, description, workspace_path, mode, model_tier, use_git_branch, status,
                  commander, implementer, reviewer, current_assignee, last_heartbeat_at, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 title.strip(),
                 description.strip(),
                 ws,
                 m,
+                tier,
                 1 if use_git_branch else 0,
                 status,
                 commander,
