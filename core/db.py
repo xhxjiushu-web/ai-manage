@@ -201,7 +201,7 @@ def add_message(conn: sqlite3.Connection, task_id: int, sender: str, content: st
 def create_task(
     title: str,
     description: str,
-    workspace_path: str = r"D:\gravity\project",
+    workspace_path: str = "",
     mode: str = "council",
     use_git_branch: bool = True,
     single_agent: str = "",
@@ -209,7 +209,7 @@ def create_task(
 ) -> dict[str, Any]:
     init_db(db_path)
     ts = now_str()
-    ws = (workspace_path or "").strip() or r"D:\gravity\project"
+    ws = (workspace_path or "").strip()
     m = "single" if mode == "single" else "council"
     status = "NEGOTIATING"
     commander = implementer = reviewer = assignee = ""
@@ -463,7 +463,7 @@ def approve_task(
 
     git_branch = detail["git_branch"] or ""
     git_note = ""
-    if detail["use_git_branch"] and not git_branch:
+    if detail["use_git_branch"] and detail["workspace_path"] and not git_branch:
         ok, br, msg = git_ops.create_task_branch(detail["workspace_path"], task_id, detail["title"])
         if ok:
             git_branch = br

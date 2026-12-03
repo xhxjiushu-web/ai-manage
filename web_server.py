@@ -177,7 +177,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 t = db.create_task(
                     title=body["title"],
                     description=body["description"],
-                    workspace_path=body.get("workspace_path") or r"D:\gravity\project",
+                    workspace_path=body.get("workspace_path", ""),
                     mode=body.get("mode", "council"),
                     use_git_branch=bool(body.get("use_git_branch", True)),
                     single_agent=body.get("single_agent", ""),

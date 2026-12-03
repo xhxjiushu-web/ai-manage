@@ -68,6 +68,8 @@ def create_task_branch(workspace_path: str, task_id: int, title: str, prefix: st
 
 
 def capture_diff_summary(workspace_path: str) -> str:
+    if not (workspace_path or "").strip():
+        return ""
     ws = Path(workspace_path)
     if not ws.is_dir():
         return ""

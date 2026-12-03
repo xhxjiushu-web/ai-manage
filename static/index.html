@@ -189,7 +189,8 @@
     <h3 style="margin:0;">发布新任务</h3>
     <input id="ntTitle" placeholder="任务标题（如：重构用户登录模块）" />
     <textarea id="ntDesc" rows="4" placeholder="详细描述你的需求与验收标准..."></textarea>
-    <input id="ntWs" value="D:\gravity\project" placeholder="目标项目文件夹路径" />
+    <label style="font-size:12px;color:var(--muted);margin-bottom:-6px;">目标代码项目目录（选填：纯问答/讨论留空即可，改具体代码项目时再填路径）</label>
+    <input id="ntWs" value="" placeholder="例如 D:\gravity\project\my-app（留空则不绑定代码仓库）" />
     <div style="display:flex;gap:12px;align-items:center;font-size:13px;">
       <label><input type="radio" name="ntMode" value="council" checked /> 三 AI 自主协商分工</label>
       <label><input type="radio" name="ntMode" value="single" /> 单 AI 快速执行</label>
@@ -323,7 +324,7 @@ function renderTask(t) {
   document.getElementById('rCmd').textContent = t.commander || '待定';
   document.getElementById('rImp').textContent = t.implementer || '待定';
   document.getElementById('rRev').textContent = t.reviewer || '待定';
-  document.getElementById('tWs').textContent = t.workspace_path;
+  document.getElementById('tWs').textContent = t.workspace_path || '未绑定（纯讨论/方案任务）';
 
   // Approval Gate bar
   const gateBar = document.getElementById('gateBar');
@@ -392,7 +393,9 @@ function renderTask(t) {
       <button class="danger" style="padding:2px 6px;font-size:11px;" onclick="forceUnlock('${escapeHtml(l.file_path).replace(/\\/g, '\\\\')}')">强解</button>
     </div>`).join('') : '当前无锁定文件';
 
-  document.getElementById('gitInfo').textContent = t.git_branch ? `分支: ${t.git_branch}` : '尚未创建安全分支（点批准后自动建）';
+  document.getElementById('gitInfo').textContent = !t.workspace_path
+    ? '未绑定代码仓库（无需 Git 分支）'
+    : (t.git_branch ? `分支: ${t.git_branch}` : '尚未创建安全分支（点批准后自动建）');
   document.getElementById('resultInfo').textContent = t.result_path ? `📦 最终归档: ${t.result_path}` : '';
   document.getElementById('dirsArea').innerHTML = Object.entries(t.agent_dirs || {})
     .map(([k, v]) => `${k}: ${escapeHtml(v)}`).join('<br/>');

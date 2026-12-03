@@ -161,7 +161,7 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
         return db.create_task(
             title=args["title"],
             description=args["description"],
-            workspace_path=args.get("workspace_path") or r"D:\gravity\project",
+            workspace_path=args.get("workspace_path", ""),
             mode=args.get("mode", "council"),
             use_git_branch=bool(args.get("use_git_branch", True)),
         )
