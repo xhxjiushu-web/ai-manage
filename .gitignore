@@ -1,0 +1,17 @@
+# Local database & runtime logs
+data/
+*.db
+*.db-shm
+*.db-wal
+*.log
+
+# Per-AI temporary task folders & final outputs (keep directory structure clean in Git)
+claude/task_*
+gemini/task_*
+gpt/task_*
+result/task_*
+
+# Python cache
+__pycache__/
+*.pyc
+.venv/

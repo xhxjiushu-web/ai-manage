@@ -1,0 +1,21 @@
+{
+  "host": "127.0.0.1",
+  "port": 8765,
+  "proxy": {
+    "enforce_proxy_only": true,
+    "auto_detect_system_proxy": true,
+    "manual_proxy_url": "http://127.0.0.1:10808",
+    "probe_url": "https://www.google.com/generate_204",
+    "check_interval_seconds": 10,
+    "probe_timeout_seconds": 4,
+    "max_consecutive_failures": 2
+  },
+  "quota_monitor": {
+    "stale_heartbeat_minutes": 10,
+    "gemini_5h_token_warn_threshold": 300000
+  },
+  "git": {
+    "auto_create_branch_on_approve": true,
+    "branch_prefix": "ai-task/"
+  }
+}

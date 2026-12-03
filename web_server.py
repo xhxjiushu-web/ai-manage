@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+AI-Manage Local Web Command Center (web_server.py)
+- Strictly bound to 127.0.0.1 (never exposed to LAN/Internet).
+- Runs ProxyWatchdog: enforces proxy-only outbound checks and cleanly freezes
+  tasks + exits background server if proxy/internet drops.
+- Zero external dependencies (pure Python 3.14 stdlib).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import sys
+import threading
+import urllib.parse
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+ROOT_DIR = Path(__file__).resolve().parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from core import db, git_ops, net_guard
+
+STATIC_INDEX = ROOT_DIR / "static" / "index.html"
+MCP_SNIPPET_FILE = ROOT_DIR / "config" / "mcp_snippets.json"
+GRAVITY_RAW_DIR = Path(r"D:\gravity\memory\raw")
+
+
+def estimate_gemini_5h_tokens() -> dict[str, Any]:
+    """Read-only local token estimate from D:\\gravity\\memory\\raw for early quota awareness."""
+    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=5)
+    total_out = 0
+    total_in = 0
+    if GRAVITY_RAW_DIR.is_dir():
+        for p in GRAVITY_RAW_DIR.glob("*.jsonl"):
+            try:
+                if dt.datetime.fromtimestamp(p.stat().st_mtime, dt.timezone.utc) < cutoff:
+                    continue
+                with p.open("r", encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        if '"PLANNER_RESPONSE"' not in line:
+                            continue
+                        step = json.loads(line)
+                        ts_raw = (step.get("created_at") or "").replace("Z", "+00:00")
+                        if ts_raw:
+                            ts = dt.datetime.fromisoformat(ts_raw)
+                            if ts < cutoff:
+                                continue
+                        total_in += int(step.get("input_tokens", 0) or 0)
+                        total_out += int(step.get("output_tokens", 0) or 0)
+            except Exception:
+                continue
+    return {"window": "5h", "input_tokens": total_in, "output_tokens": total_out}
+
+
+def compute_stale_warnings(tasks: list[dict[str, Any]], stale_minutes: int) -> list[dict[str, Any]]:
+    warnings = []
+    now = dt.datetime.now()
+    for t in tasks:
+        if t["status"] not in ("PLANNING", "IMPLEMENTING", "REVIEWING"):
+            continue
+        hb = t.get("last_heartbeat_at") or t.get("updated_at") or ""
+        try:
+            last_dt = dt.datetime.strptime(hb, "%Y-%m-%d %H:%M:%S")
+            elapsed = (now - last_dt).total_seconds() / 60.0
+            if elapsed >= stale_minutes:
+                warnings.append(
+                    {
+                        "task_id": t["id"],
+                        "title": t["title"],
+                        "assignee": t.get("current_assignee", ""),
+                        "idle_minutes": int(elapsed),
+                    }
+                )
+        except Exception:
+            continue
+    return warnings
+
+
+class CommandCenterServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+    def __init__(self, addr: tuple[str, int], watchdog: net_guard.ProxyWatchdog, cfg: dict) -> None:
+        super().__init__(addr, RequestHandler)
+        self.watchdog = watchdog
+        self.cfg = cfg
+
+
+class RequestHandler(BaseHTTPRequestHandler):
+    server: CommandCenterServer
+
+    def log_message(self, format: str, *args: Any) -> None:
+        # Keep console clean
+        pass
+
+    def _send_json(self, data: Any, status: int = 200) -> None:
+        raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _read_json(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length).decode("utf-8", errors="replace")
+        return json.loads(raw) if raw.strip() else {}
+
+    def do_GET(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path in ("/", "/index.html"):
+            html = STATIC_INDEX.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html)))
+            self.end_headers()
+            self.wfile.write(html)
+            return
+
+        if path == "/api/status":
+            tasks = db.list_tasks()
+            stale_min = int(self.server.cfg.get("quota_monitor", {}).get("stale_heartbeat_minutes", 10))
+            snippet = MCP_SNIPPET_FILE.read_text(encoding="utf-8") if MCP_SNIPPET_FILE.is_file() else "{}"
+            self._send_json(
+                {
+                    "proxy": self.server.watchdog.last_status,
+                    "locks_count": len(db.list_all_locks()),
+                    "tasks_count": len(tasks),
+                    "stale_warnings": compute_stale_warnings(tasks, stale_min),
+                    "gemini_5h_estimate": estimate_gemini_5h_tokens(),
+                    "mcp_snippet": snippet,
+                    "root_dir": str(ROOT_DIR),
+                }
+            )
+            return
+
+        if path == "/api/tasks":
+            qs = urllib.parse.parse_qs(parsed.query)
+            st = qs.get("status", [None])[0]
+            self._send_json({"tasks": db.list_tasks(status=st)})
+            return
+
+        m_task = re.fullmatch(r"/api/tasks/(\d+)", path)
+        if m_task:
+            try:
+                self._send_json(db.get_task_detail(int(m_task.group(1))))
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, 404)
+            return
+
+        if path == "/api/locks":
+            self._send_json({"locks": db.list_all_locks()})
+            return
+
+        self._send_json({"error": "Not found"}, 404)
+
+    def do_POST(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        try:
+            body = self._read_json()
+
+            if path == "/api/tasks":
+                t = db.create_task(
+                    title=body["title"],
+                    description=body["description"],
+                    workspace_path=body.get("workspace_path") or r"D:\gravity\project",
+                    mode=body.get("mode", "council"),
+                    use_git_branch=bool(body.get("use_git_branch", True)),
+                    single_agent=body.get("single_agent", ""),
+                )
+                self._send_json(t, 201)
+                return
+
+            if path == "/api/locks/force-release":
+                res = db.release_file_locks(file_paths=body.get("file_paths"), task_id=body.get("task_id"), force=True)
+                self._send_json(res)
+                return
+
+            if path == "/api/shutdown":
+                self._send_json({"ok": True, "message": "正在安全退出后台服务..."})
+                threading.Thread(target=self._graceful_exit, daemon=True).start()
+                return
+
+            m = re.fullmatch(r"/api/tasks/(\d+)/([a-z-]+)", path)
+            if m:
+                tid = int(m.group(1))
+                action = m.group(2)
+                if action == "message":
+                    self._send_json(db.post_message(tid, body.get("sender", "user"), body["content"]))
+                    return
+                if action == "finalize":
+                    self._send_json(
+                        db.finalize_roles(
+                            tid,
+                            commander=body.get("commander", ""),
+                            implementer=body.get("implementer", ""),
+                            reviewer=body.get("reviewer", ""),
+                        )
+                    )
+                    return
+                if action == "approve":
+                    self._send_json(
+                        db.approve_task(
+                            tid,
+                            commander=body.get("commander", ""),
+                            implementer=body.get("implementer", ""),
+                            reviewer=body.get("reviewer", ""),
+                            note=body.get("note", ""),
+                            start_stage=body.get("start_stage", "IMPLEMENTING"),
+                        )
+                    )
+                    return
+                if action == "quota-exhausted":
+                    self._send_json(
+                        db.report_quota_exhausted(
+                            tid,
+                            agent=body["agent"],
+                            reason=body.get("reason", "用户手动标记额度耗尽"),
+                        )
+                    )
+                    return
+                if action == "reassign":
+                    self._send_json(db.reassign_after_quota(tid, new_agent=body["new_agent"]))
+                    return
+                if action == "resume":
+                    self._send_json(db.resume_from_network_pause(tid))
+                    return
+                if action == "git-merge":
+                    d = db.get_task_detail(tid)
+                    ok, msg = git_ops.merge_task_branch(d["workspace_path"], d["git_branch"], tid)
+                    db.post_message(tid, "system", f"🌿 Git 合并结果：{msg}")
+                    self._send_json({"ok": ok, "message": msg, "task": db.get_task_detail(tid)})
+                    return
+                if action == "git-rollback":
+                    d = db.get_task_detail(tid)
+                    ok, msg = git_ops.rollback_task_branch(d["workspace_path"], d["git_branch"])
+                    db.post_message(tid, "system", f"↩️ Git 回滚结果：{msg}")
+                    self._send_json({"ok": ok, "message": msg, "task": db.get_task_detail(tid)})
+                    return
+
+            self._send_json({"error": "Not found"}, 404)
+        except Exception as exc:
+            self._send_json({"error": str(exc)}, 400)
+
+    def _graceful_exit(self) -> None:
+        self.server.watchdog.stop()
+        self.server.shutdown()
+        os._exit(0)
+
+
+def main() -> None:
+    db.init_db()
+    cfg = net_guard.load_config()
+    host = cfg.get("host", "127.0.0.1")
+    port = int(cfg.get("port", 8765))
+    enforce_proxy = bool(cfg.get("proxy", {}).get("enforce_proxy_only", True))
+    skip_probe = "--skip-startup-probe" in sys.argv
+    no_browser = "--no-browser" in sys.argv
+
+    server_ref: list[CommandCenterServer] = []
+
+    def on_network_trip(reason: str) -> None:
+        frozen = db.freeze_all_on_network_loss(reason)
+        print(f"\n[熔断退出] {reason} | 已安全冻结 {frozen} 个进行中任务并释放文件锁，后台服务即将退出。")
+        if server_ref:
+            try:
+                server_ref[0].shutdown()
+            except Exception:
+                pass
+        os._exit(2)
+
+    watchdog = net_guard.ProxyWatchdog(on_trip=on_network_trip, cfg=cfg)
+    if enforce_proxy and not skip_probe:
+        ok, msg = watchdog.check_once()
+        if not ok:
+            net_guard.write_log(f"STARTUP BLOCKED: {msg}")
+            print("=" * 62)
+            print("  [安全拦截] 启动中止：未检测到可用代理或外网不可达！")
+            print(f"  当前检测代理: {watchdog.proxy_url or '(未配置)'}")
+            print(f"  原因: {msg}")
+            print("  为防止裸连触发风控，中枢已拒绝启动。请先开启代理后重试。")
+            print("=" * 62)
+            sys.exit(2)
+        watchdog.start()
+    else:
+        watchdog.last_status = {
+            "ok": True,
+            "proxy_url": watchdog.proxy_url,
+            "message": "离线自检模式（跳过外网探测）" if skip_probe else "代理检测未启用",
+            "checked_at": db.now_str(),
+            "consecutive_failures": 0,
+        }
+
+    srv = CommandCenterServer((host, port), watchdog=watchdog, cfg=cfg)
+    server_ref.append(srv)
+    url = f"http://{host}:{port}"
+    print("=" * 62)
+    print(f"  AI-Manage 联合指挥部已启动: {url}")
+    print(f"  代理守卫: {watchdog.proxy_url} ({watchdog.last_status['message']})")
+    print("  安全特性: 仅监听本机 127.0.0.1 | 断网/断代理自动停任务并退出后台")
+    print("=" * 62)
+
+    if not no_browser:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        watchdog.stop()
+        srv.server_close()
+
+
+if __name__ == "__main__":
+    main()
