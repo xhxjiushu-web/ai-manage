@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-AI-Manage Local Web Command Center (web_server.py)
-- Strictly bound to 127.0.0.1 (never exposed to LAN/Internet).
-- Runs ProxyWatchdog: enforces proxy-only outbound checks and cleanly freezes
-  tasks + exits background server if proxy/internet drops.
-- Zero external dependencies (pure Python 3.14 stdlib).
+AI-Manage Local Web Command Center v2.0 (web_server.py)
+- Strictly bound to 127.0.0.1.
+- Fail-Closed ProxyWatchdog: freezes tasks & exits background on proxy/internet loss.
+- Full v2.0 APIs: search/filter/archive/delete, custom stages, Round-2 critique,
+  smart setup recommendation, file preview/open, Markdown export, analytics & diagnostics.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from core import db, git_ops, net_guard
+from core import db, diagnostics, git_ops, net_guard
 
 STATIC_INDEX = ROOT_DIR / "static" / "index.html"
 MCP_SNIPPET_FILE = ROOT_DIR / "config" / "mcp_snippets.json"
@@ -35,7 +35,6 @@ GRAVITY_RAW_DIR = Path(r"D:\gravity\memory\raw")
 
 
 def estimate_gemini_5h_tokens() -> dict[str, Any]:
-    """Read-only local token estimate from D:\\gravity\\memory\\raw for early quota awareness."""
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=5)
     total_out = 0
     total_in = 0
@@ -65,7 +64,7 @@ def compute_stale_warnings(tasks: list[dict[str, Any]], stale_minutes: int) -> l
     warnings = []
     now = dt.datetime.now()
     for t in tasks:
-        if t["status"] not in ("PLANNING", "IMPLEMENTING", "REVIEWING"):
+        if t.get("archived") or t["status"] in ("NEGOTIATING", "AWAITING_APPROVAL", "DONE", "PAUSED_QUOTA", "PAUSED_NETWORK"):
             continue
         hb = t.get("last_heartbeat_at") or t.get("updated_at") or ""
         try:
@@ -98,7 +97,6 @@ class RequestHandler(BaseHTTPRequestHandler):
     server: CommandCenterServer
 
     def log_message(self, format: str, *args: Any) -> None:
-        # Keep console clean
         pass
 
     def _send_json(self, data: Any, status: int = 200) -> None:
@@ -131,11 +129,12 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/status":
-            tasks = db.list_tasks()
+            tasks = db.list_tasks(include_archived=False)
             stale_min = int(self.server.cfg.get("quota_monitor", {}).get("stale_heartbeat_minutes", 10))
             snippet = MCP_SNIPPET_FILE.read_text(encoding="utf-8") if MCP_SNIPPET_FILE.is_file() else "{}"
             self._send_json(
                 {
+                    "version": "2.0.0",
                     "proxy": self.server.watchdog.last_status,
                     "locks_count": len(db.list_all_locks()),
                     "tasks_count": len(tasks),
@@ -147,10 +146,33 @@ class RequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/analytics":
+            data = db.get_analytics()
+            data["gemini_5h_estimate"] = estimate_gemini_5h_tokens()
+            self._send_json(data)
+            return
+
+        if path == "/api/diagnostics":
+            self._send_json(
+                {
+                    "clients": diagnostics.check_three_clients_mcp(),
+                    "proxy_probe": diagnostics.measure_proxy_latency(),
+                    "mcp_snippet": MCP_SNIPPET_FILE.read_text(encoding="utf-8") if MCP_SNIPPET_FILE.is_file() else "{}",
+                }
+            )
+            return
+
         if path == "/api/tasks":
             qs = urllib.parse.parse_qs(parsed.query)
             st = qs.get("status", [None])[0]
-            self._send_json({"tasks": db.list_tasks(status=st)})
+            q = qs.get("q", [""])[0]
+            inc_arch = qs.get("include_archived", ["0"])[0] in ("1", "true")
+            self._send_json({"tasks": db.list_tasks(status=st, include_archived=inc_arch, query=q)})
+            return
+
+        m_files = re.fullmatch(r"/api/tasks/(\d+)/files", path)
+        if m_files:
+            self._send_json({"files": diagnostics.list_task_files(int(m_files.group(1)))})
             return
 
         m_task = re.fullmatch(r"/api/tasks/(\d+)", path)
@@ -173,6 +195,19 @@ class RequestHandler(BaseHTTPRequestHandler):
         try:
             body = self._read_json()
 
+            if path == "/api/recommend":
+                self._send_json(db.recommend_task_setup(body.get("title", ""), body.get("description", "")))
+                return
+
+            if path == "/api/files/preview":
+                self._send_json(diagnostics.read_preview_file(body.get("path", "")))
+                return
+
+            if path == "/api/open-folder":
+                ok, msg = diagnostics.open_local_folder(body.get("path", ""))
+                self._send_json({"ok": ok, "message": msg}, 200 if ok else 400)
+                return
+
             if path == "/api/tasks":
                 t = db.create_task(
                     title=body["title"],
@@ -182,6 +217,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                     model_tier=body.get("model_tier", "standard"),
                     use_git_branch=bool(body.get("use_git_branch", True)),
                     single_agent=body.get("single_agent", ""),
+                    stage_template=body.get("stage_template", "standard"),
+                    custom_stages=body.get("custom_stages"),
                 )
                 self._send_json(t, 201)
                 return
@@ -224,6 +261,21 @@ class RequestHandler(BaseHTTPRequestHandler):
                             start_stage=body.get("start_stage", "IMPLEMENTING"),
                         )
                     )
+                    return
+                if action == "critique":
+                    self._send_json(db.start_critique_round(tid, focus_note=body.get("focus_note", "")))
+                    return
+                if action == "stages":
+                    self._send_json(db.update_stage_plan(tid, stages=body.get("stages", "")))
+                    return
+                if action == "archive":
+                    self._send_json(db.archive_task(tid, archived=bool(body.get("archived", True))))
+                    return
+                if action == "delete":
+                    self._send_json(db.delete_task(tid, clean_dirs=bool(body.get("clean_dirs", True))))
+                    return
+                if action == "export":
+                    self._send_json(diagnostics.export_task_markdown(tid))
                     return
                 if action == "quota-exhausted":
                     self._send_json(
@@ -310,7 +362,7 @@ def main() -> None:
     server_ref.append(srv)
     url = f"http://{host}:{port}"
     print("=" * 62)
-    print(f"  AI-Manage 联合指挥部已启动: {url}")
+    print(f"  AI-Manage v2.0 联合指挥部已启动: {url}")
     print(f"  代理守卫: {watchdog.proxy_url} ({watchdog.last_status['message']})")
     print("  安全特性: 仅监听本机 127.0.0.1 | 断网/断代理自动停任务并退出后台")
     print("=" * 62)

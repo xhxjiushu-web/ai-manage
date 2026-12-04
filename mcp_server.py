@@ -18,9 +18,9 @@ ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from core import db
+from core import db, diagnostics
 
-SERVER_INFO = {"name": "ai-manage", "version": "1.0.0"}
+SERVER_INFO = {"name": "ai-manage", "version": "2.0.0"}
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -115,7 +115,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "task_id": {"type": "integer"},
                 "from_agent": {"type": "string", "enum": ["gemini", "claude", "gpt"]},
-                "stage": {"type": "string", "enum": ["PLANNING", "IMPLEMENTING", "REVIEWING"]},
+                "stage": {"type": "string", "description": "当前完成阶段名（默认 PLANNING/IMPLEMENTING/REVIEWING 或自定义阶段）"},
                 "summary": {"type": "string"},
                 "artifacts": {"type": "array", "items": {"type": "string"}},
                 "approved": {"type": "boolean", "description": "仅 REVIEWING 阶段有效：true=验收通过归档result，false=打回返工"},
@@ -147,6 +147,38 @@ TOOLS: list[dict[str, Any]] = [
                 "reason": {"type": "string"},
             },
             "required": ["task_id", "agent"],
+        },
+    },
+    {
+        "name": "update_stage_plan",
+        "description": "自定义或调整任务的阶段流水线（例如 调研->原型->编码->安全审计->验收），支持灵活增删阶段与指定负责人。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "integer"},
+                "stages": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "label": {"type": "string"},
+                            "role": {"type": "string", "enum": ["commander", "implementer", "reviewer"]},
+                            "assignee": {"type": "string", "enum": ["gemini", "claude", "gpt"]},
+                        },
+                    },
+                },
+            },
+            "required": ["task_id", "stages"],
+        },
+    },
+    {
+        "name": "list_task_files",
+        "description": "列出指定任务在 D:\\ai-manage\\{gemini,claude,gpt,result}\\ 下已产出的全部文件，方便三家 AI 互相查阅中间文档与交付物。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"task_id": {"type": "integer"}},
+            "required": ["task_id"],
         },
     },
 ]
@@ -212,6 +244,10 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
             agent=args["agent"],
             reason=args.get("reason", "额度耗尽或限流"),
         )
+    if name == "update_stage_plan":
+        return db.update_stage_plan(task_id=int(args["task_id"]), stages=args["stages"])
+    if name == "list_task_files":
+        return diagnostics.list_task_files(task_id=int(args["task_id"]))
     raise ValueError(f"Unknown tool: {name}")
 
 

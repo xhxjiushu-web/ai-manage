@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Core SQLite WAL state engine for D:\\ai-manage.
-- Strictly uses user-created folders:
-  - D:\\ai-manage\\claude\\  (Claude task workspace & outputs)
-  - D:\\ai-manage\\gemini\\  (Gemini task workspace & outputs)
-  - D:\\ai-manage\\gpt\\     (GPT / Codex task workspace & outputs)
-  - D:\\ai-manage\\result\\  (Final approved task deliverables & summary)
-- Supports:
-  - 3-AI self-negotiation voting (Commander / Implementer / Reviewer)
-  - Mandatory Human Approval Gate (AWAITING_APPROVAL -> APPROVED -> IMPLEMENTING)
-  - Quota Exhaustion pause + user-decided handoff to remaining 2 AIs
-  - Proxy Fail-Closed PAUSED_NETWORK freeze
-  - Conflict-preventing File Locks with TTL
-  - Task completion verification (artifact check + reviewer approval + result/ archive)
+Core SQLite WAL state engine for D:\\ai-manage (v2.0).
+Features:
+- Strictly uses D:\\ai-manage\\{claude,gemini,gpt,result}\\
+- 3-AI self-negotiation voting + Round-2 mutual critique
+- Customizable flexible multi-stage pipelines (or default 3-stage pipeline)
+- Mandatory Human Approval Gate (AWAITING_APPROVAL)
+- Quota Exhaustion pause + user-decided reassignment
+- Proxy Fail-Closed PAUSED_NETWORK freeze
+- Conflict-preventing File Locks with TTL
+- Task archive / delete / search + Smart local setup recommendation + Analytics
 """
 
 from __future__ import annotations
@@ -50,6 +47,29 @@ DEFAULT_ROLE_PRIORITY = {
     "commander": ("gemini", "claude", "gpt"),
     "implementer": ("claude", "gpt", "gemini"),
     "reviewer": ("gpt", "claude", "gemini"),
+}
+
+STAGE_TEMPLATES: dict[str, list[dict[str, str]]] = {
+    "standard": [
+        {"name": "PLANNING", "label": "架构规划", "role": "commander"},
+        {"name": "IMPLEMENTING", "label": "核心编码", "role": "implementer"},
+        {"name": "REVIEWING", "label": "审查验收", "role": "reviewer"},
+    ],
+    "qa": [
+        {"name": "PLANNING", "label": "多方调研汇总", "role": "commander"},
+        {"name": "REVIEWING", "label": "交叉核验结论", "role": "reviewer"},
+    ],
+    "refactor": [
+        {"name": "PLANNING", "label": "现状审计与重构方案", "role": "commander"},
+        {"name": "IMPLEMENTING", "label": "分模块代码重构", "role": "implementer"},
+        {"name": "TESTING", "label": "回归与边界测试", "role": "reviewer"},
+        {"name": "REVIEWING", "label": "终审与文档归档", "role": "commander"},
+    ],
+    "bugfix": [
+        {"name": "DIAGNOSIS", "label": "根因定位", "role": "commander"},
+        {"name": "IMPLEMENTING", "label": "修复实现", "role": "implementer"},
+        {"name": "REVIEWING", "label": "回归验证", "role": "reviewer"},
+    ],
 }
 
 
@@ -108,6 +128,94 @@ def get_conn(db_path: Path = DB_PATH):
         conn.close()
 
 
+def _default_stages(commander: str = "", implementer: str = "", reviewer: str = "", template: str = "standard") -> list[dict[str, Any]]:
+    tpl = STAGE_TEMPLATES.get(template, STAGE_TEMPLATES["standard"])
+    role_map = {"commander": commander, "implementer": implementer, "reviewer": reviewer}
+    out = []
+    for item in tpl:
+        out.append(
+            {
+                "name": item["name"],
+                "label": item["label"],
+                "role": item["role"],
+                "assignee": role_map.get(item["role"], ""),
+                "status": "pending",
+            }
+        )
+    return out
+
+
+def parse_custom_stages(raw_stages: list[dict[str, Any]] | str | None, template: str = "standard") -> list[dict[str, Any]]:
+    if isinstance(raw_stages, list) and raw_stages:
+        cleaned = []
+        for idx, st in enumerate(raw_stages):
+            if isinstance(st, str) and st.strip():
+                label = st.strip()
+                cleaned.append({"name": f"STAGE_{idx+1}", "label": label, "role": "implementer", "assignee": "", "status": "pending"})
+            elif isinstance(st, dict) and (st.get("label") or st.get("name")):
+                name = (st.get("name") or f"STAGE_{idx+1}").strip().upper()
+                label = (st.get("label") or name).strip()
+                role = st.get("role", "implementer")
+                if role not in ROLES:
+                    role = "implementer"
+                assignee = st.get("assignee", "")
+                if assignee:
+                    try:
+                        assignee = normalize_agent(assignee)
+                    except ValueError:
+                        assignee = ""
+                cleaned.append({"name": name, "label": label, "role": role, "assignee": assignee, "status": st.get("status", "pending")})
+        if cleaned:
+            return cleaned
+    if isinstance(raw_stages, str) and raw_stages.strip():
+        parts = [p.strip() for p in re.split(r"[,，\->→\n]+", raw_stages) if p.strip()]
+        if parts:
+            role_cycle = ("commander", "implementer", "reviewer")
+            return [
+                {
+                    "name": ("PLANNING" if i == 0 else ("REVIEWING" if i == len(parts) - 1 else f"STAGE_{i+1}")),
+                    "label": p,
+                    "role": role_cycle[min(i, 2)],
+                    "assignee": "",
+                    "status": "pending",
+                }
+                for i, p in enumerate(parts)
+            ]
+    return _default_stages(template=template)
+
+
+def recommend_task_setup(title: str, description: str) -> dict[str, Any]:
+    """Zero-token local heuristic recommender for mode, model_tier, and stage template."""
+    text = f"{title} {description}".lower()
+    if any(k in text for k in ("重构", "架构", "系统", "平台", "全栈", "从零", "安全审计", "迁移")):
+        return {
+            "mode": "council",
+            "model_tier": "deep",
+            "stage_template": "refactor",
+            "reason": "检测到大型重构/架构级需求：推荐三方协商 + 深度攻坚档 + 四阶段重构流水线。",
+        }
+    if any(k in text for k in ("bug", "报错", "修复", "闪退", "异常", "排查", "fix")):
+        return {
+            "mode": "council",
+            "model_tier": "standard",
+            "stage_template": "bugfix",
+            "reason": "检测到排错修复类需求：推荐主力工程档 + 根因定位/修复/回归三阶段。",
+        }
+    if any(k in text for k in ("询问", "对比", "调研", "推荐", "区别", "解释", "怎么选", "方案评估")):
+        return {
+            "mode": "council",
+            "model_tier": "fast",
+            "stage_template": "qa",
+            "reason": "检测到咨询/调研对比需求：推荐轻量省流档 + 两阶段调研核验（无需绑定代码库）。",
+        }
+    return {
+        "mode": "council",
+        "model_tier": "standard",
+        "stage_template": "standard",
+        "reason": "常规开发任务：推荐三方协商 + 主力工程档 + 标准规划/编码/审查三阶段。",
+    }
+
+
 def init_db(db_path: Path = DB_PATH) -> None:
     for d in (*AGENT_DIRS.values(), RESULT_DIR, DATA_DIR):
         d.mkdir(parents=True, exist_ok=True)
@@ -118,7 +226,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 title TEXT NOT NULL,
                 description TEXT NOT NULL,
-                workspace_path TEXT NOT NULL DEFAULT 'D:\\gravity\\project',
+                workspace_path TEXT NOT NULL DEFAULT '',
                 mode TEXT NOT NULL DEFAULT 'council',
                 model_tier TEXT NOT NULL DEFAULT 'standard',
                 use_git_branch INTEGER NOT NULL DEFAULT 1,
@@ -133,6 +241,10 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 quota_alert_reason TEXT DEFAULT '',
                 result_path TEXT DEFAULT '',
                 last_heartbeat_at TEXT DEFAULT '',
+                stages_json TEXT DEFAULT '[]',
+                current_stage_idx INTEGER NOT NULL DEFAULT 0,
+                critique_round INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -186,10 +298,18 @@ def init_db(db_path: Path = DB_PATH) -> None:
             );
             """
         )
-        # Lightweight migration for existing DBs missing model_tier
+        # Non-destructive migrations for v1 -> v2 databases
         cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
-        if "model_tier" not in cols:
-            conn.execute("ALTER TABLE tasks ADD COLUMN model_tier TEXT NOT NULL DEFAULT 'standard'")
+        migrations = [
+            ("model_tier", "ALTER TABLE tasks ADD COLUMN model_tier TEXT NOT NULL DEFAULT 'standard'"),
+            ("stages_json", "ALTER TABLE tasks ADD COLUMN stages_json TEXT DEFAULT '[]'"),
+            ("current_stage_idx", "ALTER TABLE tasks ADD COLUMN current_stage_idx INTEGER NOT NULL DEFAULT 0"),
+            ("critique_round", "ALTER TABLE tasks ADD COLUMN critique_round INTEGER NOT NULL DEFAULT 0"),
+            ("archived", "ALTER TABLE tasks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"),
+        ]
+        for col_name, sql in migrations:
+            if col_name not in cols:
+                conn.execute(sql)
 
 
 def purge_expired_locks(conn: sqlite3.Connection) -> None:
@@ -203,6 +323,15 @@ def add_message(conn: sqlite3.Connection, task_id: int, sender: str, content: st
     )
 
 
+def _sync_stage_assignees(stages: list[dict[str, Any]], cmd: str, imp: str, rev: str) -> list[dict[str, Any]]:
+    role_map = {"commander": cmd, "implementer": imp, "reviewer": rev}
+    for st in stages:
+        if not st.get("assignee") or st.get("role") in role_map:
+            if role_map.get(st.get("role", "")):
+                st["assignee"] = role_map[st["role"]]
+    return stages
+
+
 def create_task(
     title: str,
     description: str,
@@ -211,6 +340,8 @@ def create_task(
     model_tier: str = "standard",
     use_git_branch: bool = True,
     single_agent: str = "",
+    stage_template: str = "standard",
+    custom_stages: list[dict[str, Any]] | str | None = None,
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
     init_db(db_path)
@@ -218,22 +349,26 @@ def create_task(
     ws = (workspace_path or "").strip()
     m = "single" if mode == "single" else "council"
     tier = model_tier if model_tier in ("fast", "standard", "deep") else "standard"
+    stages = parse_custom_stages(custom_stages, template=stage_template)
+
     status = "NEGOTIATING"
     commander = implementer = reviewer = assignee = ""
-    if m == "single" and single_agent:
-        ag = normalize_agent(single_agent)
+    if m == "single":
+        ag = normalize_agent(single_agent or "gemini")
         commander = implementer = ag
         reviewer = "gpt" if ag != "gpt" else "claude"
         assignee = ag
         status = "AWAITING_APPROVAL"
+        stages = _sync_stage_assignees(stages, commander, implementer, reviewer)
 
     with get_conn(db_path) as conn:
         cur = conn.execute(
             """
             INSERT INTO tasks
                 (title, description, workspace_path, mode, model_tier, use_git_branch, status,
-                 commander, implementer, reviewer, current_assignee, last_heartbeat_at, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 commander, implementer, reviewer, current_assignee, last_heartbeat_at,
+                 stages_json, current_stage_idx, critique_round, archived, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)
             """,
             (
                 title.strip(),
@@ -248,20 +383,27 @@ def create_task(
                 reviewer,
                 assignee,
                 ts,
+                json.dumps(stages, ensure_ascii=False),
                 ts,
                 ts,
             ),
         )
         task_id = int(cur.lastrowid)
-        add_message(conn, task_id, "user", f"发布新任务：**{title.strip()}**\n\n{description.strip()}", "task_created")
+        stage_labels = " ➔ ".join(s["label"] for s in stages)
+        add_message(
+            conn,
+            task_id,
+            "user",
+            f"发布新任务：**{title.strip()}**\n\n{description.strip()}\n\n📋 阶段规划：{stage_labels}",
+            "task_created",
+        )
 
-    # Pre-create per-AI isolated task folders under D:\ai-manage\{claude,gemini,gpt}\task_<id>
     for ag in AGENTS:
         tdir = get_agent_task_dir(ag, task_id)
-        brief = tdir / "TASK_BRIEF.md"
-        brief.write_text(
+        (tdir / "TASK_BRIEF.md").write_text(
             f"# Task #{task_id}: {title.strip()}\n\n"
-            f"- 目标工作区: `{ws}`\n"
+            f"- 目标工作区: `{ws or '未绑定'}`\n"
+            f"- 推荐档位: `{tier}`\n"
             f"- 专属目录: `{tdir}`\n\n"
             f"## 需求描述\n\n{description.strip()}\n",
             encoding="utf-8",
@@ -269,22 +411,39 @@ def create_task(
     return get_task_detail(task_id, db_path=db_path)
 
 
-def list_tasks(status: str | None = None, db_path: Path = DB_PATH) -> list[dict[str, Any]]:
+def list_tasks(
+    status: str | None = None,
+    include_archived: bool = False,
+    query: str = "",
+    db_path: Path = DB_PATH,
+) -> list[dict[str, Any]]:
     init_db(db_path)
     with get_conn(db_path) as conn:
         purge_expired_locks(conn)
-        if status:
-            rows = conn.execute(
-                "SELECT * FROM tasks WHERE status = ? ORDER BY updated_at DESC, id DESC",
-                (status.upper(),),
-            ).fetchall()
-        else:
-            rows = conn.execute("SELECT * FROM tasks ORDER BY updated_at DESC, id DESC").fetchall()
+        clauses, params = [], []
+        if not include_archived:
+            clauses.append("archived = 0")
+        if status and status.upper() == "ARCHIVED":
+            clauses = ["archived = 1"]
+        elif status:
+            clauses.append("status = ?")
+            params.append(status.upper())
+        if query and query.strip():
+            clauses.append("(title LIKE ? OR description LIKE ?)")
+            like = f"%{query.strip()}%"
+            params.extend([like, like])
+
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = conn.execute(f"SELECT * FROM tasks {where} ORDER BY archived ASC, updated_at DESC, id DESC", params).fetchall()
         out = []
         for r in rows:
             t = dict(r)
             t["proposal_count"] = conn.execute("SELECT COUNT(*) FROM proposals WHERE task_id = ?", (t["id"],)).fetchone()[0]
             t["lock_count"] = conn.execute("SELECT COUNT(*) FROM file_locks WHERE task_id = ?", (t["id"],)).fetchone()[0]
+            try:
+                t["stages"] = json.loads(t.pop("stages_json", "[]") or "[]") or _default_stages(t["commander"], t["implementer"], t["reviewer"])
+            except Exception:
+                t["stages"] = _default_stages(t["commander"], t["implementer"], t["reviewer"])
             out.append(t)
         return out
 
@@ -297,6 +456,10 @@ def get_task_detail(task_id: int, db_path: Path = DB_PATH) -> dict[str, Any]:
         if not row:
             raise ValueError(f"Task #{task_id} not found.")
         t = dict(row)
+        try:
+            t["stages"] = json.loads(t.pop("stages_json", "[]") or "[]") or _default_stages(t["commander"], t["implementer"], t["reviewer"])
+        except Exception:
+            t["stages"] = _default_stages(t["commander"], t["implementer"], t["reviewer"])
         t["proposals"] = [
             dict(r)
             for r in conn.execute("SELECT * FROM proposals WHERE task_id = ? ORDER BY updated_at ASC", (task_id,)).fetchall()
@@ -318,6 +481,64 @@ def get_task_detail(task_id: int, db_path: Path = DB_PATH) -> dict[str, Any]:
         ]
         t["agent_dirs"] = {ag: str(get_agent_task_dir(ag, task_id)) for ag in AGENTS}
         return t
+
+
+def archive_task(task_id: int, archived: bool = True, db_path: Path = DB_PATH) -> dict[str, Any]:
+    init_db(db_path)
+    with get_conn(db_path) as conn:
+        conn.execute("UPDATE tasks SET archived = ?, updated_at = ? WHERE id = ?", (1 if archived else 0, now_str(), task_id))
+    return get_task_detail(task_id, db_path=db_path)
+
+
+def delete_task(task_id: int, clean_dirs: bool = False, db_path: Path = DB_PATH) -> dict[str, Any]:
+    init_db(db_path)
+    with get_conn(db_path) as conn:
+        cur = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        if cur.rowcount == 0:
+            raise ValueError(f"Task #{task_id} not found.")
+    if clean_dirs:
+        for base in AGENT_DIRS.values():
+            target = base / f"task_{task_id}"
+            if target.is_dir():
+                shutil.rmtree(target, ignore_errors=True)
+    return {"ok": True, "deleted_task_id": task_id}
+
+
+def update_stage_plan(task_id: int, stages: list[dict[str, Any]] | str, db_path: Path = DB_PATH) -> dict[str, Any]:
+    init_db(db_path)
+    detail = get_task_detail(task_id, db_path=db_path)
+    parsed = parse_custom_stages(stages)
+    parsed = _sync_stage_assignees(parsed, detail["commander"], detail["implementer"], detail["reviewer"])
+    ts = now_str()
+    with get_conn(db_path) as conn:
+        conn.execute(
+            "UPDATE tasks SET stages_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(parsed, ensure_ascii=False), ts, task_id),
+        )
+        add_message(conn, task_id, "system", "📋 阶段流水线已更新：" + " ➔ ".join(f"{s['label']}({s['assignee'] or s['role']})" for s in parsed), "stage_plan")
+    return get_task_detail(task_id, db_path=db_path)
+
+
+def start_critique_round(task_id: int, focus_note: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Starts a Round-2 mutual critique so all 3 AIs review & challenge each other's proposals."""
+    init_db(db_path)
+    detail = get_task_detail(task_id, db_path=db_path)
+    next_round = int(detail.get("critique_round", 0)) + 1
+    ts = now_str()
+    with get_conn(db_path) as conn:
+        conn.execute(
+            "UPDATE tasks SET status = 'NEGOTIATING', critique_round = ?, updated_at = ? WHERE id = ?",
+            (next_round, ts, task_id),
+        )
+        note_str = f"\n重点关注：{focus_note.strip()}" if focus_note.strip() else ""
+        add_message(
+            conn,
+            task_id,
+            "user",
+            f"⚔️ **发起第 {next_round} 轮三方互评挑刺**：请三家 AI 互相审阅另外两家的方案，指出隐藏漏洞/边界条件，并更新各自方案与角色投票。{note_str}",
+            "critique",
+        )
+    return get_task_detail(task_id, db_path=db_path)
 
 
 def submit_proposal(
@@ -343,7 +564,6 @@ def submit_proposal(
     vr = normalize_agent(vote_reviewer) if vote_reviewer else (ag if role == "reviewer" else "")
     ts = now_str()
 
-    # Save proposal markdown into this AI's dedicated folder: D:\ai-manage\<agent>\task_<id>\proposal.md
     ag_dir = get_agent_task_dir(ag, task_id)
     prop_file = ag_dir / "proposal.md"
     prop_file.write_text(
@@ -391,7 +611,6 @@ def submit_proposal(
         p_count = conn.execute("SELECT COUNT(*) FROM proposals WHERE task_id = ?", (task_id,)).fetchone()[0]
         cur_status = row["status"]
 
-    # Once all 3 AIs voted, compute recommended roles and STOP at AWAITING_APPROVAL for user!
     if cur_status == "NEGOTIATING" and p_count >= 3:
         return finalize_roles(task_id, db_path=db_path)
     return get_task_detail(task_id, db_path=db_path)
@@ -404,7 +623,6 @@ def finalize_roles(
     reviewer: str = "",
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
-    """Resolves roles from AI votes, then pauses at AWAITING_APPROVAL until user clicks Approve."""
     init_db(db_path)
     detail = get_task_detail(task_id, db_path=db_path)
     proposals = detail["proposals"]
@@ -430,6 +648,7 @@ def finalize_roles(
     taken.add(f_imp)
     f_rev = normalize_agent(reviewer) if reviewer else pick_role("reviewer", taken)
 
+    stages = _sync_stage_assignees(detail["stages"], f_cmd, f_imp, f_rev)
     ts = now_str()
     next_status = "AWAITING_APPROVAL" if detail["status"] in ("NEGOTIATING", "AWAITING_APPROVAL") else detail["status"]
     with get_conn(db_path) as conn:
@@ -437,10 +656,10 @@ def finalize_roles(
             """
             UPDATE tasks
             SET commander = ?, implementer = ?, reviewer = ?, status = ?,
-                current_assignee = 'user', updated_at = ?
+                current_assignee = 'user', stages_json = ?, updated_at = ?
             WHERE id = ?
             """,
-            (f_cmd, f_imp, f_rev, next_status, ts, task_id),
+            (f_cmd, f_imp, f_rev, next_status, json.dumps(stages, ensure_ascii=False), ts, task_id),
         )
         add_message(
             conn,
@@ -462,7 +681,6 @@ def approve_task(
     start_stage: str = "IMPLEMENTING",
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
-    """Human Approval Gate: user approves plan/roles, optionally creates Git safety branch, unlocks coding."""
     init_db(db_path)
     detail = get_task_detail(task_id, db_path=db_path)
     f_cmd = normalize_agent(commander) if commander else (detail["commander"] or "gemini")
@@ -479,8 +697,20 @@ def approve_task(
         else:
             git_note = f"\n⚠️ Git 分支提示：{msg}"
 
+    stages = _sync_stage_assignees(detail["stages"], f_cmd, f_imp, f_rev)
     stage = "PLANNING" if start_stage.upper() == "PLANNING" else "IMPLEMENTING"
-    assignee = f_cmd if stage == "PLANNING" else f_imp
+    stage_idx = 0
+    for idx, s in enumerate(stages):
+        if s["name"] == stage:
+            stage_idx = idx
+            s["status"] = "active"
+            break
+    else:
+        if stages:
+            stages[0]["status"] = "active"
+            stage = stages[0]["name"]
+
+    assignee = stages[stage_idx]["assignee"] if stages else (f_cmd if stage == "PLANNING" else f_imp)
     ts = now_str()
 
     with get_conn(db_path) as conn:
@@ -488,10 +718,11 @@ def approve_task(
             """
             UPDATE tasks
             SET commander = ?, implementer = ?, reviewer = ?, status = ?,
-                current_assignee = ?, git_branch = ?, last_heartbeat_at = ?, updated_at = ?
+                current_assignee = ?, git_branch = ?, stages_json = ?, current_stage_idx = ?,
+                last_heartbeat_at = ?, updated_at = ?
             WHERE id = ?
             """,
-            (f_cmd, f_imp, f_rev, stage, assignee, git_branch, ts, ts, task_id),
+            (f_cmd, f_imp, f_rev, stage, assignee, git_branch, json.dumps(stages, ensure_ascii=False), stage_idx, ts, ts, task_id),
         )
         add_message(
             conn,
@@ -511,7 +742,6 @@ def report_quota_exhausted(
     reason: str = "额度耗尽或触发限流",
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
-    """Pauses task immediately on quota exhaustion and asks USER to pick one of the remaining 2 AIs."""
     init_db(db_path)
     ag = normalize_agent(agent)
     detail = get_task_detail(task_id, db_path=db_path)
@@ -535,18 +765,13 @@ def report_quota_exhausted(
             task_id,
             "system",
             f"⚠️ **额度耗尽告警**：`{ag}` 报告额度耗尽/受限（{reason.strip()}）。\n"
-            f"已自动暂停任务并释放其文件锁。请你在面板选择由 **`{remaining[0]}`** 还是 **`{remaining[1]}`** 接手，或暂时等待额度刷新。",
+            f"已自动暂停任务并释放其文件锁。请你在面板选择由 **`{remaining[0]}`** 还是 **`{remaining[1]}`** 接手。",
             "quota_alert",
         )
     return get_task_detail(task_id, db_path=db_path)
 
 
-def reassign_after_quota(
-    task_id: int,
-    new_agent: str,
-    db_path: Path = DB_PATH,
-) -> dict[str, Any]:
-    """User picks which of the remaining 2 AIs takes over after quota exhaustion."""
+def reassign_after_quota(task_id: int, new_agent: str, db_path: Path = DB_PATH) -> dict[str, Any]:
     init_db(db_path)
     new_ag = normalize_agent(new_agent)
     detail = get_task_detail(task_id, db_path=db_path)
@@ -556,6 +781,7 @@ def reassign_after_quota(
     cmd = new_ag if detail["commander"] == old_ag else detail["commander"]
     imp = new_ag if detail["implementer"] == old_ag else detail["implementer"]
     rev = new_ag if detail["reviewer"] == old_ag else detail["reviewer"]
+    stages = _sync_stage_assignees(detail["stages"], cmd, imp, rev)
     ts = now_str()
 
     with get_conn(db_path) as conn:
@@ -564,38 +790,33 @@ def reassign_after_quota(
             UPDATE tasks
             SET status = ?, previous_status = '', commander = ?, implementer = ?, reviewer = ?,
                 current_assignee = ?, quota_alert_agent = '', quota_alert_reason = '',
-                last_heartbeat_at = ?, updated_at = ?
+                stages_json = ?, last_heartbeat_at = ?, updated_at = ?
             WHERE id = ?
             """,
-            (resume_status, cmd, imp, rev, new_ag, ts, ts, task_id),
+            (resume_status, cmd, imp, rev, new_ag, json.dumps(stages, ensure_ascii=False), ts, ts, task_id),
         )
         add_message(
             conn,
             task_id,
             "user",
-            f"🔁 用户决定改派 **`{new_ag}`** 接替 `{old_ag}`，任务恢复至 `{resume_status}` 阶段（历史交接与方案已完整保留）。",
+            f"🔁 用户决定改派 **`{new_ag}`** 接替 `{old_ag}`，任务恢复至 `{resume_status}` 阶段（上下文已无缝保留）。",
             "reassigned",
         )
     return get_task_detail(task_id, db_path=db_path)
 
 
 def freeze_all_on_network_loss(reason: str, db_path: Path = DB_PATH) -> int:
-    """Called by ProxyWatchdog before terminating background server."""
     init_db(db_path)
     ts = now_str()
-    active_states = ("NEGOTIATING", "PLANNING", "IMPLEMENTING", "REVIEWING")
+    terminal_or_paused = ("DONE", "PAUSED_NETWORK", "PAUSED_QUOTA", "AWAITING_APPROVAL")
     with get_conn(db_path) as conn:
         rows = conn.execute(
-            f"SELECT id, status FROM tasks WHERE status IN ({','.join('?' * len(active_states))})",
-            active_states,
+            f"SELECT id, status FROM tasks WHERE archived = 0 AND status NOT IN ({','.join('?' * len(terminal_or_paused))})",
+            terminal_or_paused,
         ).fetchall()
         for r in rows:
             conn.execute(
-                """
-                UPDATE tasks
-                SET status = 'PAUSED_NETWORK', previous_status = ?, updated_at = ?
-                WHERE id = ?
-                """,
+                "UPDATE tasks SET status = 'PAUSED_NETWORK', previous_status = ?, updated_at = ? WHERE id = ?",
                 (r["status"], ts, r["id"]),
             )
             add_message(conn, r["id"], "system", f"🔌 **代理/网络熔断**：{reason}。任务已安全冻结并退出后台。", "network_halt")
@@ -630,9 +851,7 @@ def acquire_file_locks(
     init_db(db_path)
     ag = normalize_agent(agent)
     ts = now_str()
-    expires = (dt.datetime.now() + dt.timedelta(minutes=max(5, min(240, int(ttl_minutes))))).strftime(
-        "%Y-%m-%d %H:%M:%S"
-    )
+    expires = (dt.datetime.now() + dt.timedelta(minutes=max(5, min(240, int(ttl_minutes))))).strftime("%Y-%m-%d %H:%M:%S")
     normalized = [normalize_path(fp) for fp in file_paths if fp and fp.strip()]
     if not normalized:
         return {"ok": True, "acquired": [], "conflicts": []}
@@ -645,22 +864,15 @@ def acquire_file_locks(
             if existing and existing["agent"] != ag:
                 conflicts.append(dict(existing))
         if conflicts:
-            return {
-                "ok": False,
-                "acquired": [],
-                "conflicts": conflicts,
-                "message": "部分文件正被其他 AI 锁定，禁止并发修改以防写花代码。",
-            }
+            return {"ok": False, "acquired": [], "conflicts": conflicts, "message": "部分文件正被其他 AI 锁定，禁止并发修改以防写花代码。"}
         for fp in normalized:
             conn.execute(
                 """
                 INSERT INTO file_locks (file_path, task_id, agent, reason, locked_at, expires_at)
                 VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(file_path) DO UPDATE SET
-                    task_id = excluded.task_id,
-                    reason = excluded.reason,
-                    locked_at = excluded.locked_at,
-                    expires_at = excluded.expires_at
+                    task_id = excluded.task_id, reason = excluded.reason,
+                    locked_at = excluded.locked_at, expires_at = excluded.expires_at
                 """,
                 (fp, task_id, ag, reason.strip(), ts, expires),
             )
@@ -684,10 +896,7 @@ def release_file_locks(
                 if force or not agent:
                     cur = conn.execute("DELETE FROM file_locks WHERE file_path = ?", (fp,))
                 else:
-                    cur = conn.execute(
-                        "DELETE FROM file_locks WHERE file_path = ? AND agent = ?",
-                        (fp, normalize_agent(agent)),
-                    )
+                    cur = conn.execute("DELETE FROM file_locks WHERE file_path = ? AND agent = ?", (fp, normalize_agent(agent)))
                 removed += cur.rowcount
             return {"ok": True, "released_count": removed}
         clauses, params = [], []
@@ -719,15 +928,13 @@ def list_all_locks(db_path: Path = DB_PATH) -> list[dict[str, Any]]:
 
 
 def _archive_final_result(detail: dict[str, Any], review_summary: str, git_stat: str) -> str:
-    """Archives verified final task outputs into D:\\ai-manage\\result\\task_<id>_<title>\\."""
     out_dir = RESULT_DIR / f"task_{detail['id']}_{safe_slug(detail['title'])}"
     out_dir.mkdir(parents=True, exist_ok=True)
-
     lines = [
         f"# 最终交付报告：Task #{detail['id']} - {detail['title']}",
         "",
         f"- **完成时间**: {now_str()}",
-        f"- **目标工作区**: `{detail['workspace_path']}`",
+        f"- **目标工作区**: `{detail['workspace_path'] or '未绑定'}`",
         f"- **Git 分支**: `{detail['git_branch'] or '未启用'}`",
         f"- **分工角色**: 指挥=`{detail['commander']}` | 实施=`{detail['implementer']}` | 审查=`{detail['reviewer']}`",
         "",
@@ -745,13 +952,12 @@ def _archive_final_result(detail: dict[str, Any], review_summary: str, git_stat:
             lines.append("- 已校验产出文件：" + ", ".join(f"`{p}`" for p in h["verified_artifacts"]))
         lines.append("")
 
-    lines.append(f"### [REVIEWING 验收通过] 由 `{detail['reviewer']}` 确认")
+    lines.append(f"### [最终验收通过] 由 `{detail['reviewer'] or detail['current_assignee']}` 确认")
     lines.append(review_summary)
     if git_stat:
         lines.extend(["", "## Git 最终改动统计", "", "```text", git_stat, "```"])
 
-    report_path = out_dir / "FINAL_REPORT.md"
-    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (out_dir / "FINAL_REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return str(out_dir)
 
 
@@ -764,19 +970,14 @@ def submit_handoff(
     approved: bool = True,
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
-    """
-    Verifies declared artifact files exist, writes a stage log into D:\\ai-manage\\<agent>\\task_<id>\\,
-    captures git diff, advances pipeline, and archives to D:\\ai-manage\\result\\ when DONE.
-    """
     init_db(db_path)
     ag = normalize_agent(from_agent)
     st = stage.strip().upper()
-    if st not in ("PLANNING", "IMPLEMENTING", "REVIEWING"):
-        raise ValueError("stage must be PLANNING, IMPLEMENTING, or REVIEWING")
+    if not st:
+        raise ValueError("stage is required")
 
     detail = get_task_detail(task_id, db_path=db_path)
-    # Enforce Human Approval Gate before implementation
-    if st == "IMPLEMENTING" and detail["status"] in ("NEGOTIATING", "AWAITING_APPROVAL"):
+    if st != "PLANNING" and detail["status"] in ("NEGOTIATING", "AWAITING_APPROVAL"):
         raise ValueError("任务尚未获得用户批准，严禁跳过审批门直接提交实施代码！")
 
     art_list = [a.strip() for a in (artifacts or []) if a and a.strip()]
@@ -784,10 +985,8 @@ def submit_handoff(
     git_stat = git_ops.capture_diff_summary(detail["workspace_path"])
     ts = now_str()
 
-    # Save stage deliverable log inside the AI's own folder
     ag_dir = get_agent_task_dir(ag, task_id)
-    stage_file = ag_dir / f"handoff_{st.lower()}.md"
-    stage_file.write_text(
+    (ag_dir / f"handoff_{safe_slug(st.lower())}.md").write_text(
         f"# [{st}] {AGENT_LABELS.get(ag, ag)} 交付记录 (Task #{task_id})\n\n"
         f"- 时间: {ts}\n- 验收状态: {'通过' if approved else '打回返工'}\n\n"
         f"## 交付说明\n\n{summary.strip()}\n\n"
@@ -796,21 +995,39 @@ def submit_handoff(
         encoding="utf-8",
     )
 
+    stages = detail["stages"]
+    cur_idx = int(detail.get("current_stage_idx", 0))
+    for i, s in enumerate(stages):
+        if s["name"] == st:
+            cur_idx = i
+            break
+
     result_path = detail["result_path"] or ""
-    if st == "PLANNING":
+    if st == "PLANNING" and detail["status"] == "PLANNING":
         next_status = "AWAITING_APPROVAL"
         to_agent = "user"
-    elif st == "IMPLEMENTING":
-        next_status = "REVIEWING"
-        to_agent = detail["reviewer"] or "gpt"
+        if cur_idx < len(stages):
+            stages[cur_idx]["status"] = "done"
+    elif not approved:
+        next_status = "IMPLEMENTING"
+        to_agent = detail["implementer"] or "claude"
+        for i, s in enumerate(stages):
+            if s["name"] == "IMPLEMENTING":
+                cur_idx = i
+                s["status"] = "active"
+                break
     else:
-        if approved:
+        if cur_idx < len(stages):
+            stages[cur_idx]["status"] = "done"
+        if cur_idx + 1 < len(stages):
+            cur_idx += 1
+            stages[cur_idx]["status"] = "active"
+            next_status = stages[cur_idx]["name"]
+            to_agent = stages[cur_idx].get("assignee") or detail.get(stages[cur_idx].get("role", "implementer"), "")
+        else:
             next_status = "DONE"
             to_agent = "user"
             result_path = _archive_final_result(detail, summary.strip(), git_stat)
-        else:
-            next_status = "IMPLEMENTING"
-            to_agent = detail["implementer"] or "claude"
 
     with get_conn(db_path) as conn:
         conn.execute(
@@ -821,37 +1038,26 @@ def submit_handoff(
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                task_id,
-                ag,
-                to_agent,
-                st,
-                summary.strip(),
+                task_id, ag, to_agent, st, summary.strip(),
                 json.dumps(art_list, ensure_ascii=False),
                 json.dumps(verified, ensure_ascii=False),
-                git_stat,
-                1 if approved else 0,
-                ts,
+                git_stat, 1 if approved else 0, ts,
             ),
         )
         conn.execute(
             """
             UPDATE tasks
-            SET status = ?, current_assignee = ?, result_path = ?, last_heartbeat_at = ?, updated_at = ?
+            SET status = ?, current_assignee = ?, result_path = ?, stages_json = ?,
+                current_stage_idx = ?, last_heartbeat_at = ?, updated_at = ?
             WHERE id = ?
             """,
-            (next_status, to_agent, result_path, ts, ts, task_id),
+            (next_status, to_agent, result_path, json.dumps(stages, ensure_ascii=False), cur_idx, ts, ts, task_id),
         )
         conn.execute("DELETE FROM file_locks WHERE task_id = ? AND agent = ?", (task_id, ag))
 
         ver_note = f"\n📎 已核验落盘文件：{len(verified)}/{len(art_list)}" if art_list else ""
         res_note = f"\n📦 最终结果已归档至：`{result_path}`" if result_path and next_status == "DONE" else ""
-        add_message(
-            conn,
-            task_id,
-            ag,
-            f"【{st} 交付】{summary.strip()}{ver_note}{res_note}",
-            "handoff",
-        )
+        add_message(conn, task_id, ag, f"【{st} 交付】{summary.strip()}{ver_note}{res_note}", "handoff")
     return get_task_detail(task_id, db_path=db_path)
 
 
@@ -863,3 +1069,40 @@ def post_message(task_id: int, sender: str, content: str, db_path: Path = DB_PAT
         add_message(conn, task_id, snd, content.strip(), "chat")
         conn.execute("UPDATE tasks SET last_heartbeat_at = ?, updated_at = ? WHERE id = ?", (ts, ts, task_id))
     return get_task_detail(task_id, db_path=db_path)
+
+
+def get_analytics(db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Computes live collaboration KPIs for the Analytics Dashboard."""
+    init_db(db_path)
+    with get_conn(db_path) as conn:
+        total_tasks = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+        done_tasks = conn.execute("SELECT COUNT(*) FROM tasks WHERE status = 'DONE'").fetchone()[0]
+        active_tasks = conn.execute("SELECT COUNT(*) FROM tasks WHERE archived = 0 AND status != 'DONE'").fetchone()[0]
+        total_reviews = conn.execute("SELECT COUNT(*) FROM handoffs WHERE stage = 'REVIEWING'").fetchone()[0]
+        passed_reviews = conn.execute("SELECT COUNT(*) FROM handoffs WHERE stage = 'REVIEWING' AND approved = 1").fetchone()[0]
+
+        agent_stats = {}
+        for ag in AGENTS:
+            cmd_cnt = conn.execute("SELECT COUNT(*) FROM tasks WHERE commander = ?", (ag,)).fetchone()[0]
+            imp_cnt = conn.execute("SELECT COUNT(*) FROM tasks WHERE implementer = ?", (ag,)).fetchone()[0]
+            rev_cnt = conn.execute("SELECT COUNT(*) FROM tasks WHERE reviewer = ?", (ag,)).fetchone()[0]
+            prop_cnt = conn.execute("SELECT COUNT(*) FROM proposals WHERE agent = ?", (ag,)).fetchone()[0]
+            avg_conf = conn.execute("SELECT AVG(confidence) FROM proposals WHERE agent = ?", (ag,)).fetchone()[0] or 0
+            ho_cnt = conn.execute("SELECT COUNT(*) FROM handoffs WHERE from_agent = ?", (ag,)).fetchone()[0]
+            agent_stats[ag] = {
+                "commander": cmd_cnt,
+                "implementer": imp_cnt,
+                "reviewer": rev_cnt,
+                "proposals": prop_cnt,
+                "avg_confidence": round(float(avg_conf), 1),
+                "handoffs": ho_cnt,
+            }
+
+        return {
+            "total_tasks": total_tasks,
+            "done_tasks": done_tasks,
+            "active_tasks": active_tasks,
+            "review_total": total_reviews,
+            "review_pass_rate": round((passed_reviews / total_reviews) * 100, 1) if total_reviews else 100.0,
+            "agents": agent_stats,
+        }
