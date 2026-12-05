@@ -324,6 +324,20 @@
     <h3 style="margin:0;">⚙️ 群聊自动回复引擎设置（本机官方原版 CLI）</h3>
     <div style="font-size:12px;color:var(--muted);">安全护栏：仅在你本人点击「发送」时单次触发官方原版 CLI，绝不重试/死循环，所有流量强制走本地代理。</div>
     <div id="cliDiscovered" style="display:flex;flex-direction:column;gap:6px;"></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+      <div>
+        <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">🔵 Gemini 指定模型（留空默认）</div>
+        <input id="cfgGeminiModel" style="width:100%;" placeholder="如 gemini-4-neon" />
+      </div>
+      <div>
+        <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">🟠 Claude 指定模型（留空默认）</div>
+        <input id="cfgClaudeModel" style="width:100%;" placeholder="如 sonnet / opus" />
+      </div>
+      <div>
+        <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">🟢 GPT/Codex 指定模型（留空默认）</div>
+        <input id="cfgGptModel" style="width:100%;" placeholder="如 gpt-5.1-codex / o3" />
+      </div>
+    </div>
     <label style="font-size:12px;color:var(--muted);margin-bottom:-6px;">Gemini 命令行路径（选填，如安装 agy / gemini CLI 后填入路径）</label>
     <input id="cfgGeminiCmd" placeholder="留空则自动从系统 PATH 检测 agy / gemini" />
     <label style="font-size:12px;color:var(--muted);margin-bottom:-6px;">或填入 Google AI Studio 免费 Gemini API Key（让 Gemini 也能在网页群聊秒回）</label>
@@ -755,6 +769,9 @@ async function openCliModal() {
   openModal('cliModal');
   const d = await refreshCliConfig();
   if (!d) return;
+  document.getElementById('cfgGeminiModel').value = d.config.gemini_model || '';
+  document.getElementById('cfgClaudeModel').value = d.config.claude_model || '';
+  document.getElementById('cfgGptModel').value = d.config.gpt_model || '';
   document.getElementById('cfgGeminiCmd').value = d.config.gemini_cmd || '';
   document.getElementById('cfgGeminiKey').value = d.config.gemini_api_key || '';
   const disc = d.discovered || {};
@@ -771,6 +788,9 @@ async function saveCliSettings() {
   await api('/api/cli-config', {
     method: 'POST',
     body: JSON.stringify({
+      gemini_model: document.getElementById('cfgGeminiModel').value.trim(),
+      claude_model: document.getElementById('cfgClaudeModel').value.trim(),
+      gpt_model: document.getElementById('cfgGptModel').value.trim(),
       gemini_cmd: document.getElementById('cfgGeminiCmd').value.trim(),
       gemini_api_key: document.getElementById('cfgGeminiKey').value.trim()
     })

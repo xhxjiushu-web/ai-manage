@@ -63,6 +63,9 @@ def load_cli_config() -> dict[str, Any]:
             "gpt": bool((cli.get("auto_reply") or {}).get("gpt", True)),
         },
         "timeout_seconds": int(cli.get("timeout_seconds", 120)),
+        "gemini_model": (cli.get("gemini_model") or "").strip(),
+        "claude_model": (cli.get("claude_model") or "").strip(),
+        "gpt_model": (cli.get("gpt_model") or "").strip(),
         "gemini_cmd": (cli.get("gemini_cmd") or "").strip(),
         "gemini_api_key": (cli.get("gemini_api_key") or "").strip(),
         "gemini_api_model": (cli.get("gemini_api_model") or "gemini-2.5-flash").strip(),
@@ -77,7 +80,7 @@ def save_cli_config(updates: dict[str, Any]) -> dict[str, Any]:
         for ag in ("gemini", "claude", "gpt"):
             if ag in updates["auto_reply"]:
                 ar[ag] = bool(updates["auto_reply"][ag])
-    for key in ("gemini_cmd", "gemini_api_key", "gemini_api_model"):
+    for key in ("gemini_model", "claude_model", "gpt_model", "gemini_cmd", "gemini_api_key", "gemini_api_model"):
         if key in updates and updates[key] is not None:
             cli[key] = str(updates[key]).strip()
     if "timeout_seconds" in updates:
@@ -183,8 +186,10 @@ def _build_group_prompt(detail: dict[str, Any], agent: str, latest_user_msg: str
     )
 
 
-def _call_claude_cli(binary: str, prompt: str, cwd: str, env: dict[str, str], timeout: int, readonly: bool) -> tuple[bool, str]:
+def _call_claude_cli(binary: str, prompt: str, cwd: str, env: dict[str, str], timeout: int, readonly: bool, model: str = "") -> tuple[bool, str]:
     cmd = [binary, "-p", "--output-format", "text"]
+    if model:
+        cmd.extend(["--model", model])
     if readonly:
         cmd.extend(["--permission-mode", "plan"])
     res = subprocess.run(
@@ -205,10 +210,12 @@ def _call_claude_cli(binary: str, prompt: str, cwd: str, env: dict[str, str], ti
     return True, out
 
 
-def _call_codex_cli(binary: str, prompt: str, cwd: str, env: dict[str, str], timeout: int, readonly: bool) -> tuple[bool, str]:
+def _call_codex_cli(binary: str, prompt: str, cwd: str, env: dict[str, str], timeout: int, readonly: bool, model: str = "") -> tuple[bool, str]:
     tmp_out = Path(tempfile.gettempdir()) / f"codex_reply_{os.getpid()}_{threading.get_ident()}.txt"
     try:
         cmd = [binary, "exec", "--skip-git-repo-check", "-o", str(tmp_out)]
+        if model:
+            cmd.extend(["-m", model])
         if readonly:
             cmd.extend(["--sandbox", "read-only"])
         cmd.append("-")
@@ -257,6 +264,8 @@ def _call_gemini_backend(
         if is_agy:
             effort = {"fast": "low", "standard": "medium", "deep": "high"}.get(model_tier, "low")
             cmd = [bin_path, "-p", prompt, "--output-format", "text", "--disable-slash-commands", "--effort", effort]
+            if cli_cfg.get("gemini_model"):
+                cmd.extend(["--model", cli_cfg["gemini_model"]])
             if readonly:
                 cmd.extend(["--mode", "plan"])
         else:
@@ -312,12 +321,12 @@ def _run_single_agent(task_id: int, agent: str, latest_user_msg: str) -> None:
             if not info["available"]:
                 db.post_message(task_id, "system", "⚠️ 未找到 `claude.EXE`，请在右侧使用 MCP 口令联动 Claude。")
                 return
-            ok, reply = _call_claude_cli(info["path"], prompt, cwd, env, timeout, readonly)
+            ok, reply = _call_claude_cli(info["path"], prompt, cwd, env, timeout, readonly, model=cli_cfg.get("claude_model", ""))
         elif agent == "gpt":
             if not info["available"]:
                 db.post_message(task_id, "system", "⚠️ 未找到 `codex.exe`，请在右侧使用 MCP 口令联动 GPT/Codex。")
                 return
-            ok, reply = _call_codex_cli(info["path"], prompt, cwd, env, timeout, readonly)
+            ok, reply = _call_codex_cli(info["path"], prompt, cwd, env, timeout, readonly, model=cli_cfg.get("gpt_model", ""))
         else:
             ok, reply = _call_gemini_backend(
                 info,
