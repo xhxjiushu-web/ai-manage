@@ -313,7 +313,8 @@ def _call_claude_cli(binary: str, prompt: str, cwd: str, env: dict[str, str], ti
     err = (res.stderr or "").strip()
     if res.returncode != 0:
         return False, err or out or f"claude exited with code {res.returncode}"
-    return True, out
+    badge = f"> 🏷️ 实测运行：`{model or 'default'}` · 思考强度：`{effort or 'default'}`\n\n"
+    return True, badge + out
 
 
 def _call_codex_cli(binary: str, prompt: str, cwd: str, env: dict[str, str], timeout: int, readonly: bool, model: str = "", effort: str = "") -> tuple[bool, str]:
@@ -346,7 +347,13 @@ def _call_codex_cli(binary: str, prompt: str, cwd: str, env: dict[str, str], tim
             return False, stderr_text or f"codex exited with code {res.returncode}"
         if not reply:
             return False, stderr_text or "codex 返回为空"
-        return True, reply
+        # Extract actual model & reasoning effort reported by codex CLI header
+        m_mod = re.search(r"(?im)^model:\s*(.+)$", stderr_text)
+        m_eff = re.search(r"(?im)^reasoning effort:\s*(.+)$", stderr_text)
+        real_mod = m_mod.group(1).strip() if m_mod else (model or "default")
+        real_eff = m_eff.group(1).strip() if m_eff else (effort or "default")
+        badge = f"> 🏷️ 实测运行：`{real_mod}` · 思考强度：`{real_eff}`\n\n"
+        return True, badge + reply
     finally:
         if tmp_out.is_file():
             try:
@@ -390,7 +397,12 @@ def _call_gemini_backend(
         )
         out = (res.stdout or "").strip()
         err = (res.stderr or "").strip()
-        return (True, out) if res.returncode == 0 and out else (False, err or out or "agy/gemini CLI 返回为空")
+        if res.returncode == 0 and out:
+            g_mod = cli_cfg.get("gemini_model") or "default"
+            g_eff = cli_cfg.get("gemini_effort") or model_tier
+            badge = f"> 🏷️ 实测运行：`{g_mod}` · 思考强度：`{g_eff}`\n\n"
+            return True, badge + out
+        return False, err or out or "agy/gemini CLI 返回为空"
 
     if info["mode"] == "api_key" and cli_cfg["gemini_api_key"]:
         model = cli_cfg["gemini_api_model"]
