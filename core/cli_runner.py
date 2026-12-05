@@ -112,6 +112,10 @@ def discover_clis() -> dict[str, dict[str, Any]]:
 
     # 3. Gemini / Antigravity CLI or optional API key
     gemini_bin = cli_cfg["gemini_cmd"] or shutil.which("agy") or shutil.which("gemini") or ""
+    if not gemini_bin:
+        cand_agy = home / "AppData" / "Local" / "agy" / "bin" / "agy.exe"
+        if cand_agy.is_file():
+            gemini_bin = str(cand_agy)
     if gemini_bin and not Path(gemini_bin).is_file() and not shutil.which(gemini_bin):
         gemini_bin = ""
     gemini_mode = "cli" if gemini_bin else ("api_key" if cli_cfg["gemini_api_key"] else "mcp_only")
@@ -244,10 +248,21 @@ def _call_gemini_backend(
     env: dict[str, str],
     proxy_url: str,
     timeout: int,
+    readonly: bool = True,
+    model_tier: str = "standard",
 ) -> tuple[bool, str]:
     if info["mode"] == "cli" and info["path"]:
+        bin_path = info["path"]
+        is_agy = "agy" in Path(bin_path).name.lower()
+        if is_agy:
+            effort = {"fast": "low", "standard": "medium", "deep": "high"}.get(model_tier, "low")
+            cmd = [bin_path, "-p", prompt, "--output-format", "text", "--disable-slash-commands", "--effort", effort]
+            if readonly:
+                cmd.extend(["--mode", "plan"])
+        else:
+            cmd = [bin_path, "-p", prompt]
         res = subprocess.run(
-            [info["path"], "-p", prompt],
+            cmd,
             cwd=cwd,
             env=env,
             capture_output=True,
@@ -258,7 +273,7 @@ def _call_gemini_backend(
         )
         out = (res.stdout or "").strip()
         err = (res.stderr or "").strip()
-        return (True, out) if res.returncode == 0 and out else (False, err or out or "gemini CLI 返回为空")
+        return (True, out) if res.returncode == 0 and out else (False, err or out or "agy/gemini CLI 返回为空")
 
     if info["mode"] == "api_key" and cli_cfg["gemini_api_key"]:
         model = cli_cfg["gemini_api_model"]
@@ -304,7 +319,17 @@ def _run_single_agent(task_id: int, agent: str, latest_user_msg: str) -> None:
                 return
             ok, reply = _call_codex_cli(info["path"], prompt, cwd, env, timeout, readonly)
         else:
-            ok, reply = _call_gemini_backend(info, cli_cfg, prompt, cwd, env, proxy_url, timeout)
+            ok, reply = _call_gemini_backend(
+                info,
+                cli_cfg,
+                prompt,
+                cwd,
+                env,
+                proxy_url,
+                timeout,
+                readonly=readonly,
+                model_tier=detail.get("model_tier", "standard"),
+            )
 
         if not ok:
             if reply.startswith("NO_CLI:"):
