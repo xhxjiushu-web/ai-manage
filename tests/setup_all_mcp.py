@@ -52,19 +52,21 @@ tmp_claude.replace(claude_cfg)
 assert "ai-manage" in json.loads(claude_cfg.read_text(encoding="utf-8"))["mcpServers"]
 print("2_CLAUDE_MCP_OK")
 
-# 3. Codex (VS Code Extension): ~/.codex/config.toml
-codex_cfg = home / ".codex" / "config.toml"
-shutil.copy2(codex_cfg, backup_dir / "codex_config.toml.bak")
-toml_text = codex_cfg.read_text(encoding="utf-8")
-parsed_before = tomllib.loads(toml_text) if toml_text.strip() else {}
-if "ai-manage" not in (parsed_before.get("mcp_servers") or {}):
-    block = (
-        '\n[mcp_servers.ai-manage]\n'
-        'command = "D:\\\\pythondevelop\\\\Python314\\\\python.exe"\n'
-        'args = ["-X", "utf8", "D:\\\\ai-manage\\\\mcp_server.py"]\n'
-    )
-    new_toml = toml_text.rstrip() + "\n" + block
-    parsed_after = tomllib.loads(new_toml)
-    assert "ai-manage" in parsed_after["mcp_servers"]
-    codex_cfg.write_text(new_toml, encoding="utf-8")
-print("3_CODEX_MCP_OK")
+# 3. Codex (Desktop D:\app\codex-home + VS Code ~/.codex): config.toml
+for idx, codex_cfg in enumerate([Path(r"D:\app\codex-home\config.toml"), home / ".codex" / "config.toml"]):
+    if not codex_cfg.is_file():
+        continue
+    shutil.copy2(codex_cfg, backup_dir / f"codex_config_{idx}.toml.bak")
+    toml_text = codex_cfg.read_text(encoding="utf-8")
+    parsed_before = tomllib.loads(toml_text) if toml_text.strip() else {}
+    if "ai-manage" not in (parsed_before.get("mcp_servers") or {}):
+        block = (
+            '\n[mcp_servers.ai-manage]\n'
+            'command = "D:\\\\pythondevelop\\\\Python314\\\\python.exe"\n'
+            'args = ["-X", "utf8", "D:\\\\ai-manage\\\\mcp_server.py"]\n'
+        )
+        new_toml = toml_text.rstrip() + "\n" + block
+        parsed_after = tomllib.loads(new_toml)
+        assert "ai-manage" in parsed_after["mcp_servers"]
+        codex_cfg.write_text(new_toml, encoding="utf-8")
+    print(f"3_CODEX_MCP_OK: {codex_cfg}")

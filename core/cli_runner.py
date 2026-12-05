@@ -97,6 +97,16 @@ def save_cli_config(updates: dict[str, Any]) -> dict[str, Any]:
     return load_cli_config()
 
 
+def resolve_codex_home() -> Path:
+    env_home = os.environ.get("CODEX_HOME", "").strip()
+    if env_home and Path(env_home).is_dir():
+        return Path(env_home)
+    d_home = Path(r"D:\app\codex-home")
+    if d_home.is_dir():
+        return d_home
+    return Path.home() / ".codex"
+
+
 def discover_clis() -> dict[str, dict[str, Any]]:
     home = Path.home()
     cli_cfg = load_cli_config()
@@ -108,8 +118,25 @@ def discover_clis() -> dict[str, dict[str, Any]]:
         if cand.is_file():
             claude_bin = str(cand)
 
-    # 2. Codex official binary (PATH or latest VS Code extension bundle)
-    codex_bin = shutil.which("codex")
+    # 2. Codex official binary (Desktop WindowsApps -> PATH -> VS Code extension bundle)
+    codex_bin = os.environ.get("CODEX_APP_RUNTIME_CLI_PATH", "").strip()
+    if codex_bin and not Path(codex_bin).is_file():
+        codex_bin = ""
+    if not codex_bin:
+        win_apps = Path(r"C:\Program Files\WindowsApps")
+        if win_apps.is_dir():
+            try:
+                cands = sorted(
+                    win_apps.glob("OpenAI.Codex_*/app/resources/codex.exe"),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                if cands:
+                    codex_bin = str(cands[0])
+            except Exception:
+                pass
+    if not codex_bin:
+        codex_bin = shutil.which("codex") or ""
     if not codex_bin:
         ext_root = home / ".vscode" / "extensions"
         if ext_root.is_dir():
@@ -157,7 +184,7 @@ def get_available_models() -> dict[str, list[dict[str, Any]]]:
         {"id": "gpt-5.6-luna", "label": "GPT-5.6 Luna", "efforts": ["low", "medium", "high", "xhigh", "max"]},
     ]
     seen: set[str] = {m["id"] for m in gpt_models}
-    mc = Path.home() / ".codex" / "models_cache.json"
+    mc = resolve_codex_home() / "models_cache.json"
     if mc.is_file():
         try:
             raw_models = json.loads(mc.read_text(encoding="utf-8", errors="replace")).get("models", [])
@@ -394,6 +421,7 @@ def _run_single_agent(task_id: int, agent: str, latest_user_msg: str) -> None:
 
         proxy_url = net_guard.resolve_proxy_url()
         env = net_guard.apply_proxy_env(proxy_url)
+        env["CODEX_HOME"] = str(resolve_codex_home())
         cwd = detail["workspace_path"] if (detail["workspace_path"] and Path(detail["workspace_path"]).is_dir()) else str(db.get_agent_task_dir(agent, task_id))
         readonly = detail["status"] in ("NEGOTIATING", "AWAITING_APPROVAL", "REVIEWING") or not detail["workspace_path"]
         prompt = _build_group_prompt(detail, agent, latest_user_msg)

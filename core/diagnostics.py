@@ -57,14 +57,15 @@ def check_three_clients_mcp() -> dict[str, Any]:
     except Exception as e:
         status["claude"] = {"client": "Claude (VS Code)", "ok": False, "config": str(claude_p), "error": str(e)}
 
-    # 3. Codex / GPT
-    codex_p = home / ".codex" / "config.toml"
+    # 3. Codex / GPT (prefer D:\app\codex-home if present)
+    d_codex = Path(r"D:\app\codex-home\config.toml")
+    codex_p = d_codex if d_codex.is_file() else (home / ".codex" / "config.toml")
     try:
         d = tomllib.loads(codex_p.read_text(encoding="utf-8")) if codex_p.is_file() else {}
         ok = "ai-manage" in (d.get("mcp_servers") or {})
-        status["gpt"] = {"client": "GPT / Codex (VS Code)", "ok": ok, "config": str(codex_p)}
+        status["gpt"] = {"client": "GPT / Codex (Desktop/VS Code)", "ok": ok, "config": str(codex_p)}
     except Exception as e:
-        status["gpt"] = {"client": "GPT / Codex (VS Code)", "ok": False, "config": str(codex_p), "error": str(e)}
+        status["gpt"] = {"client": "GPT / Codex (Desktop/VS Code)", "ok": False, "config": str(codex_p), "error": str(e)}
 
     return status
 
