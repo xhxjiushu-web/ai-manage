@@ -146,13 +146,21 @@ def get_available_models() -> dict[str, list[dict[str, Any]]]:
     """Dynamically reads local Codex models_cache.json + full Claude & Antigravity models & efforts."""
     default_gpt_efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
     gpt_models: list[dict[str, Any]] = [
-        {"id": "", "label": "默认（跟随 Codex 配置）", "efforts": default_gpt_efforts}
+        {"id": "", "label": "默认（跟随 Codex 配置）", "efforts": default_gpt_efforts},
+        {"id": "gpt-6.2-sol", "label": "GPT-6.2 Sol", "efforts": default_gpt_efforts},
+        {"id": "gpt-6.2-astra", "label": "GPT-6.2 Astra", "efforts": default_gpt_efforts},
+        {"id": "gpt-6.1-terra", "label": "GPT-6.1 Terra", "efforts": default_gpt_efforts},
+        {"id": "gpt-6.1-sol", "label": "GPT-6.1 Sol", "efforts": default_gpt_efforts},
+        {"id": "gpt-6-astra", "label": "GPT-6 Astra", "efforts": default_gpt_efforts},
+        {"id": "gpt-6-sol", "label": "GPT-6 Sol", "efforts": default_gpt_efforts},
+        {"id": "gpt-6-luna", "label": "GPT-6 Luna", "efforts": default_gpt_efforts},
+        {"id": "gpt-5.6-luna", "label": "GPT-5.6 Luna", "efforts": ["low", "medium", "high", "xhigh", "max"]},
     ]
+    seen: set[str] = {m["id"] for m in gpt_models}
     mc = Path.home() / ".codex" / "models_cache.json"
     if mc.is_file():
         try:
             raw_models = json.loads(mc.read_text(encoding="utf-8", errors="replace")).get("models", [])
-            seen: set[str] = set()
             for m in raw_models:
                 slug = (m.get("slug") or m.get("id") or "").strip()
                 if not slug or slug in seen:
