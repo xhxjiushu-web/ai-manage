@@ -17,5 +17,16 @@
   "git": {
     "auto_create_branch_on_approve": true,
     "branch_prefix": "ai-task/"
+  },
+  "cli": {
+    "auto_reply": {
+      "gemini": true,
+      "claude": true,
+      "gpt": true
+    },
+    "timeout_seconds": 120,
+    "gemini_cmd": "",
+    "gemini_api_key": "",
+    "gemini_api_model": "gemini-2.5-flash"
   }
 }

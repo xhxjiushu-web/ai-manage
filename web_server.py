@@ -27,7 +27,7 @@ ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from core import db, diagnostics, git_ops, net_guard
+from core import cli_runner, db, diagnostics, git_ops, net_guard
 
 STATIC_INDEX = ROOT_DIR / "static" / "index.html"
 MCP_SNIPPET_FILE = ROOT_DIR / "config" / "mcp_snippets.json"
@@ -152,6 +152,15 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(data)
             return
 
+        if path == "/api/cli-config":
+            self._send_json(
+                {
+                    "config": cli_runner.load_cli_config(),
+                    "discovered": cli_runner.discover_clis(),
+                }
+            )
+            return
+
         if path == "/api/diagnostics":
             self._send_json(
                 {
@@ -178,7 +187,10 @@ class RequestHandler(BaseHTTPRequestHandler):
         m_task = re.fullmatch(r"/api/tasks/(\d+)", path)
         if m_task:
             try:
-                self._send_json(db.get_task_detail(int(m_task.group(1))))
+                tid = int(m_task.group(1))
+                detail = db.get_task_detail(tid)
+                detail["typing_agents"] = cli_runner.get_typing_agents(tid)
+                self._send_json(detail)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, 404)
             return
@@ -194,6 +206,11 @@ class RequestHandler(BaseHTTPRequestHandler):
         path = parsed.path
         try:
             body = self._read_json()
+
+            if path == "/api/cli-config":
+                updated = cli_runner.save_cli_config(body)
+                self._send_json({"config": updated, "discovered": cli_runner.discover_clis()})
+                return
 
             if path == "/api/recommend":
                 self._send_json(db.recommend_task_setup(body.get("title", ""), body.get("description", "")))
@@ -220,6 +237,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                     stage_template=body.get("stage_template", "standard"),
                     custom_stages=body.get("custom_stages"),
                 )
+                if body.get("auto_trigger", True):
+                    targets = [t["implementer"]] if t["mode"] == "single" and t["implementer"] else None
+                    t["launched"] = cli_runner.dispatch_group_reply(t["id"], f"{t['title']}\n{t['description']}", target_agents=targets)
+                t["typing_agents"] = cli_runner.get_typing_agents(t["id"])
                 self._send_json(t, 201)
                 return
 
@@ -238,7 +259,14 @@ class RequestHandler(BaseHTTPRequestHandler):
                 tid = int(m.group(1))
                 action = m.group(2)
                 if action == "message":
-                    self._send_json(db.post_message(tid, body.get("sender", "user"), body["content"]))
+                    sender = body.get("sender", "user")
+                    detail = db.post_message(tid, sender, body["content"])
+                    launched = []
+                    if sender == "user" and body.get("trigger_auto_reply", True):
+                        launched = cli_runner.dispatch_group_reply(tid, body["content"])
+                    detail["launched"] = launched
+                    detail["typing_agents"] = cli_runner.get_typing_agents(tid)
+                    self._send_json(detail)
                     return
                 if action == "finalize":
                     self._send_json(
@@ -263,7 +291,14 @@ class RequestHandler(BaseHTTPRequestHandler):
                     )
                     return
                 if action == "critique":
-                    self._send_json(db.start_critique_round(tid, focus_note=body.get("focus_note", "")))
+                    detail = db.start_critique_round(tid, focus_note=body.get("focus_note", ""))
+                    if body.get("auto_trigger", True):
+                        cli_runner.dispatch_group_reply(
+                            tid,
+                            f"请审阅另外两家 AI 的方案，指出漏洞并给出更新后的方案与角色投票。{body.get('focus_note', '')}",
+                        )
+                    detail["typing_agents"] = cli_runner.get_typing_agents(tid)
+                    self._send_json(detail)
                     return
                 if action == "stages":
                     self._send_json(db.update_stage_plan(tid, stages=body.get("stages", "")))

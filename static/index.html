@@ -113,6 +113,7 @@
   </div>
   <div class="hdr-actions">
     <button id="notifyBtn" onclick="toggleNotify()">🔔 提醒: 关</button>
+    <button onclick="openCliModal()">⚙️ 群聊引擎</button>
     <button onclick="openAnalytics()">📊 协同统计</button>
     <button onclick="openDiagnostics()">🩺 自检 & MCP</button>
     <button class="primary" onclick="openModal('newTaskModal')">+ 发布新任务</button>
@@ -186,14 +187,33 @@
         <button class="success" onclick="resumeNetworkTask()">🟢 代理已恢复，继续任务</button>
       </div>
 
-      <div class="composer">
-        <textarea id="chatInput" placeholder="输入你的决策意见、追问或补充要求（Ctrl+Enter 发送）..."></textarea>
-        <button class="primary" onclick="sendUserMsg()">发送</button>
+      <div id="typingBar" style="display:none;padding:6px 14px;background:#0c2340;border-top:1px solid #0284c7;font-size:12px;color:#7dd3fc;"></div>
+
+      <div class="composer" style="flex-direction:column;gap:6px;">
+        <div style="display:flex;gap:6px;align-items:center;font-size:11.5px;color:var(--muted);">
+          <span>快捷点名（不点名则已开启自动回复的 AI 全员回应）：</span>
+          <button class="sm" onclick="insertMention('@gemini ')">@gemini</button>
+          <button class="sm" onclick="insertMention('@claude ')">@claude</button>
+          <button class="sm" onclick="insertMention('@gpt ')">@gpt</button>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <textarea id="chatInput" placeholder="像微信群聊一样直接发消息，Ctrl+Enter 发送..."></textarea>
+          <button class="primary" onclick="sendUserMsg()">发送</button>
+        </div>
       </div>
     </div>
   </section>
 
   <aside class="rightbar">
+    <div class="box">
+      <h4>⚡ 群聊自动回应开关 <button class="sm" onclick="openCliModal()">设置</button></h4>
+      <div style="display:flex;flex-direction:column;gap:5px;font-size:12px;">
+        <label><input type="checkbox" id="chkAutoGemini" onchange="saveAutoToggles()" /> 🔵 Gemini 自动回应 <span id="stCliGemini" style="color:var(--muted)"></span></label>
+        <label><input type="checkbox" id="chkAutoClaude" onchange="saveAutoToggles()" /> 🟠 Claude 自动回应 <span id="stCliClaude" style="color:var(--muted)"></span></label>
+        <label><input type="checkbox" id="chkAutoGpt" onchange="saveAutoToggles()" /> 🟢 GPT/Codex 自动回应 <span id="stCliGpt" style="color:var(--muted)"></span></label>
+      </div>
+    </div>
+
     <div class="box">
       <h4>🎯 本次任务推荐切换档位</h4>
       <div id="tierAdvice" style="color:#fde68a;line-height:1.55;">选择任务后显示对应档位建议</div>
@@ -294,6 +314,23 @@
     <div id="analyticsBody" style="display:flex;flex-direction:column;gap:12px;">加载中...</div>
     <div style="display:flex;justify-content:flex-end;">
       <button class="primary" onclick="closeModal('analyticsModal')">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- CLI Group-Chat Engine Settings Modal -->
+<div id="cliModal" class="modal-bg">
+  <div class="modal">
+    <h3 style="margin:0;">⚙️ 群聊自动回复引擎设置（本机官方原版 CLI）</h3>
+    <div style="font-size:12px;color:var(--muted);">安全护栏：仅在你本人点击「发送」时单次触发官方原版 CLI，绝不重试/死循环，所有流量强制走本地代理。</div>
+    <div id="cliDiscovered" style="display:flex;flex-direction:column;gap:6px;"></div>
+    <label style="font-size:12px;color:var(--muted);margin-bottom:-6px;">Gemini 命令行路径（选填，如安装 agy / gemini CLI 后填入路径）</label>
+    <input id="cfgGeminiCmd" placeholder="留空则自动从系统 PATH 检测 agy / gemini" />
+    <label style="font-size:12px;color:var(--muted);margin-bottom:-6px;">或填入 Google AI Studio 免费 Gemini API Key（让 Gemini 也能在网页群聊秒回）</label>
+    <input id="cfgGeminiKey" type="password" placeholder="AIza...（纯本地保存在 D:\ai-manage\config\config.json）" />
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button onclick="closeModal('cliModal')">取消</button>
+      <button class="primary" onclick="saveCliSettings()">保存设置</button>
     </div>
   </div>
 </div>
@@ -535,6 +572,16 @@ function renderTask(t) {
   } else qBar.style.display = 'none';
   document.getElementById('netPauseBar').style.display = t.status === 'PAUSED_NETWORK' ? 'flex' : 'none';
 
+  // Live typing indicator
+  const typing = t.typing_agents || [];
+  const tb = document.getElementById('typingBar');
+  if (typing.length) {
+    tb.style.display = 'block';
+    tb.textContent = `⏳ 正在后台思考并回复：${typing.map(a => a.toUpperCase()).join('、')}（强制走代理，请稍候几秒...）`;
+  } else {
+    tb.style.display = 'none';
+  }
+
   const feed = document.getElementById('feedArea');
   if (currentTab === 'chat') {
     feed.innerHTML = t.messages.map(m => `
@@ -669,13 +716,80 @@ async function createTask() {
   toast(`任务 #${t.id} 已发布`);
 }
 
+function insertMention(tag) {
+  const inp = document.getElementById('chatInput');
+  inp.value = tag + inp.value;
+  inp.focus();
+}
+
+async function refreshCliConfig() {
+  try {
+    const d = await api('/api/cli-config');
+    const ar = d.config.auto_reply || {};
+    document.getElementById('chkAutoGemini').checked = !!ar.gemini;
+    document.getElementById('chkAutoClaude').checked = !!ar.claude;
+    document.getElementById('chkAutoGpt').checked = !!ar.gpt;
+    const disc = d.discovered || {};
+    document.getElementById('stCliGemini').textContent = disc.gemini?.available ? `(${disc.gemini.mode})` : '(仅MCP)';
+    document.getElementById('stCliClaude').textContent = disc.claude?.available ? '(CLI就绪)' : '(未找到)';
+    document.getElementById('stCliGpt').textContent = disc.gpt?.available ? '(CLI就绪)' : '(未找到)';
+    return d;
+  } catch (e) { return null; }
+}
+
+async function saveAutoToggles() {
+  await api('/api/cli-config', {
+    method: 'POST',
+    body: JSON.stringify({
+      auto_reply: {
+        gemini: document.getElementById('chkAutoGemini').checked,
+        claude: document.getElementById('chkAutoClaude').checked,
+        gpt: document.getElementById('chkAutoGpt').checked
+      }
+    })
+  });
+  toast('已更新分 AI 自动回应开关');
+}
+
+async function openCliModal() {
+  openModal('cliModal');
+  const d = await refreshCliConfig();
+  if (!d) return;
+  document.getElementById('cfgGeminiCmd').value = d.config.gemini_cmd || '';
+  document.getElementById('cfgGeminiKey').value = d.config.gemini_api_key || '';
+  const disc = d.discovered || {};
+  document.getElementById('cliDiscovered').innerHTML = ['gemini', 'claude', 'gpt'].map(ag => {
+    const info = disc[ag] || {};
+    return `<div style="display:flex;justify-content:space-between;background:var(--card);padding:7px 10px;border-radius:8px;font-size:12px;">
+      <span>${info.available ? '🟢' : '🟡'} <b>${ag.toUpperCase()}</b> (${info.mode || 'unknown'})</span>
+      <span class="mono" style="font-size:11px;">${escapeHtml(info.path || '暂未检测到 CLI，走 MCP 联动')}</span>
+    </div>`;
+  }).join('');
+}
+
+async function saveCliSettings() {
+  await api('/api/cli-config', {
+    method: 'POST',
+    body: JSON.stringify({
+      gemini_cmd: document.getElementById('cfgGeminiCmd').value.trim(),
+      gemini_api_key: document.getElementById('cfgGeminiKey').value.trim()
+    })
+  });
+  await refreshCliConfig();
+  closeModal('cliModal');
+  toast('群聊引擎配置已保存');
+}
+
 async function sendUserMsg() {
   const inp = document.getElementById('chatInput');
   const content = inp.value.trim();
   if (!activeTaskId || !content) return;
-  await api(`/api/tasks/${activeTaskId}/message`, { method: 'POST', body: JSON.stringify({ sender: 'user', content }) });
+  const res = await api(`/api/tasks/${activeTaskId}/message`, { method: 'POST', body: JSON.stringify({ sender: 'user', content, trigger_auto_reply: true }) });
   inp.value = '';
-  await loadTaskDetail(activeTaskId);
+  renderTask(res);
+  if (res.launched && res.launched.length) {
+    toast(`已唤醒 ${res.launched.map(x => x.toUpperCase()).join('、')} 思考回复中...`);
+  }
 }
 
 async function approveCurrent() {
@@ -832,8 +946,9 @@ document.getElementById('chatInput').addEventListener('keydown', e => {
 });
 
 refreshStatus();
+refreshCliConfig();
 refreshTasks();
-setInterval(() => { refreshStatus(); if (activeTaskId) loadTaskDetail(activeTaskId); }, 4000);
+setInterval(() => { refreshStatus(); if (activeTaskId) loadTaskDetail(activeTaskId); }, 2500);
 </script>
 </body>
 </html>
