@@ -157,6 +157,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 {
                     "config": cli_runner.load_cli_config(),
                     "discovered": cli_runner.discover_clis(),
+                    "models": cli_runner.get_available_models(),
                 }
             )
             return
@@ -209,7 +210,13 @@ class RequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/cli-config":
                 updated = cli_runner.save_cli_config(body)
-                self._send_json({"config": updated, "discovered": cli_runner.discover_clis()})
+                self._send_json(
+                    {
+                        "config": updated,
+                        "discovered": cli_runner.discover_clis(),
+                        "models": cli_runner.get_available_models(),
+                    }
+                )
                 return
 
             if path == "/api/recommend":

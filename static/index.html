@@ -206,11 +206,20 @@
 
   <aside class="rightbar">
     <div class="box">
-      <h4>⚡ 群聊自动回应开关 <button class="sm" onclick="openCliModal()">设置</button></h4>
-      <div style="display:flex;flex-direction:column;gap:5px;font-size:12px;">
-        <label><input type="checkbox" id="chkAutoGemini" onchange="saveAutoToggles()" /> 🔵 Gemini 自动回应 <span id="stCliGemini" style="color:var(--muted)"></span></label>
-        <label><input type="checkbox" id="chkAutoClaude" onchange="saveAutoToggles()" /> 🟠 Claude 自动回应 <span id="stCliClaude" style="color:var(--muted)"></span></label>
-        <label><input type="checkbox" id="chkAutoGpt" onchange="saveAutoToggles()" /> 🟢 GPT/Codex 自动回应 <span id="stCliGpt" style="color:var(--muted)"></span></label>
+      <h4>⚡ 群聊自动回应与模型切换 <button class="sm" onclick="openCliModal()">高级</button></h4>
+      <div style="display:flex;flex-direction:column;gap:7px;font-size:12px;">
+        <div>
+          <label><input type="checkbox" id="chkAutoGemini" onchange="saveAutoToggles()" /> 🔵 Gemini <span id="stCliGemini" style="color:var(--muted)"></span></label>
+          <select id="sideModelGemini" style="width:100%;margin-top:3px;padding:4px 6px;font-size:11.5px;" onchange="onSideModelChange('gemini')"></select>
+        </div>
+        <div>
+          <label><input type="checkbox" id="chkAutoClaude" onchange="saveAutoToggles()" /> 🟠 Claude <span id="stCliClaude" style="color:var(--muted)"></span></label>
+          <select id="sideModelClaude" style="width:100%;margin-top:3px;padding:4px 6px;font-size:11.5px;" onchange="onSideModelChange('claude')"></select>
+        </div>
+        <div>
+          <label><input type="checkbox" id="chkAutoGpt" onchange="saveAutoToggles()" /> 🟢 GPT/Codex <span id="stCliGpt" style="color:var(--muted)"></span></label>
+          <select id="sideModelGpt" style="width:100%;margin-top:3px;padding:4px 6px;font-size:11.5px;" onchange="onSideModelChange('gpt')"></select>
+        </div>
       </div>
     </div>
 
@@ -326,16 +335,19 @@
     <div id="cliDiscovered" style="display:flex;flex-direction:column;gap:6px;"></div>
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
       <div>
-        <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">🔵 Gemini 指定模型（留空默认）</div>
-        <input id="cfgGeminiModel" style="width:100%;" placeholder="如 gemini-4-neon" />
+        <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">🔵 Gemini 模型</div>
+        <select id="selCfgGemini" style="width:100%;" onchange="toggleCustomModel('Gemini')"></select>
+        <input id="cfgGeminiModel" style="width:100%;margin-top:4px;display:none;" placeholder="输入自定义 Gemini 模型名" />
       </div>
       <div>
-        <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">🟠 Claude 指定模型（留空默认）</div>
-        <input id="cfgClaudeModel" style="width:100%;" placeholder="如 sonnet / opus" />
+        <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">🟠 Claude 模型</div>
+        <select id="selCfgClaude" style="width:100%;" onchange="toggleCustomModel('Claude')"></select>
+        <input id="cfgClaudeModel" style="width:100%;margin-top:4px;display:none;" placeholder="输入自定义 Claude 模型名" />
       </div>
       <div>
-        <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">🟢 GPT/Codex 指定模型（留空默认）</div>
-        <input id="cfgGptModel" style="width:100%;" placeholder="如 gpt-5.1-codex / o3" />
+        <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">🟢 GPT/Codex 模型</div>
+        <select id="selCfgGpt" style="width:100%;" onchange="toggleCustomModel('Gpt')"></select>
+        <input id="cfgGptModel" style="width:100%;margin-top:4px;display:none;" placeholder="输入自定义 Codex 模型名" />
       </div>
     </div>
     <label style="font-size:12px;color:var(--muted);margin-bottom:-6px;">Gemini 命令行路径（选填，如安装 agy / gemini CLI 后填入路径）</label>
@@ -736,6 +748,40 @@ function insertMention(tag) {
   inp.focus();
 }
 
+function fillModelSelect(selEl, list, currentVal, allowCustom) {
+  const opts = (list || []).map(m => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`);
+  const known = (list || []).some(m => m.id === (currentVal || ''));
+  if (currentVal && !known) {
+    opts.push(`<option value="${escapeHtml(currentVal)}">${escapeHtml(currentVal)} (自定义)</option>`);
+  }
+  if (allowCustom) {
+    opts.push('<option value="__custom__">✏️ 手动输入其他型号...</option>');
+  }
+  selEl.innerHTML = opts.join('');
+  selEl.value = currentVal || '';
+}
+
+function toggleCustomModel(cap) {
+  const sel = document.getElementById('selCfg' + cap);
+  const inp = document.getElementById('cfg' + cap + 'Model');
+  if (sel.value === '__custom__') {
+    inp.style.display = 'block';
+    inp.focus();
+  } else {
+    inp.style.display = 'none';
+    inp.value = sel.value;
+  }
+}
+
+async function onSideModelChange(ag) {
+  const cap = ag[0].toUpperCase() + ag.slice(1);
+  const val = document.getElementById('sideModel' + cap).value;
+  const payload = {};
+  payload[ag + '_model'] = val;
+  await api('/api/cli-config', { method: 'POST', body: JSON.stringify(payload) });
+  toast(`已切换 ${ag.toUpperCase()} 模型为：${val || '默认'}`);
+}
+
 async function refreshCliConfig() {
   try {
     const d = await api('/api/cli-config');
@@ -747,6 +793,10 @@ async function refreshCliConfig() {
     document.getElementById('stCliGemini').textContent = disc.gemini?.available ? `(${disc.gemini.mode})` : '(仅MCP)';
     document.getElementById('stCliClaude').textContent = disc.claude?.available ? '(CLI就绪)' : '(未找到)';
     document.getElementById('stCliGpt').textContent = disc.gpt?.available ? '(CLI就绪)' : '(未找到)';
+    const models = d.models || {};
+    fillModelSelect(document.getElementById('sideModelGemini'), models.gemini, d.config.gemini_model, false);
+    fillModelSelect(document.getElementById('sideModelClaude'), models.claude, d.config.claude_model, false);
+    fillModelSelect(document.getElementById('sideModelGpt'), models.gpt, d.config.gpt_model, false);
     return d;
   } catch (e) { return null; }
 }
@@ -769,9 +819,15 @@ async function openCliModal() {
   openModal('cliModal');
   const d = await refreshCliConfig();
   if (!d) return;
-  document.getElementById('cfgGeminiModel').value = d.config.gemini_model || '';
-  document.getElementById('cfgClaudeModel').value = d.config.claude_model || '';
-  document.getElementById('cfgGptModel').value = d.config.gpt_model || '';
+  const models = d.models || {};
+  fillModelSelect(document.getElementById('selCfgGemini'), models.gemini, d.config.gemini_model, true);
+  fillModelSelect(document.getElementById('selCfgClaude'), models.claude, d.config.claude_model, true);
+  fillModelSelect(document.getElementById('selCfgGpt'), models.gpt, d.config.gpt_model, true);
+  ['Gemini', 'Claude', 'Gpt'].forEach(cap => {
+    const inp = document.getElementById('cfg' + cap + 'Model');
+    inp.style.display = 'none';
+    inp.value = d.config[cap.toLowerCase() + '_model'] || '';
+  });
   document.getElementById('cfgGeminiCmd').value = d.config.gemini_cmd || '';
   document.getElementById('cfgGeminiKey').value = d.config.gemini_api_key || '';
   const disc = d.discovered || {};
@@ -785,12 +841,16 @@ async function openCliModal() {
 }
 
 async function saveCliSettings() {
+  const pickVal = cap => {
+    const s = document.getElementById('selCfg' + cap).value;
+    return s === '__custom__' ? document.getElementById('cfg' + cap + 'Model').value.trim() : s;
+  };
   await api('/api/cli-config', {
     method: 'POST',
     body: JSON.stringify({
-      gemini_model: document.getElementById('cfgGeminiModel').value.trim(),
-      claude_model: document.getElementById('cfgClaudeModel').value.trim(),
-      gpt_model: document.getElementById('cfgGptModel').value.trim(),
+      gemini_model: pickVal('Gemini'),
+      claude_model: pickVal('Claude'),
+      gpt_model: pickVal('Gpt'),
       gemini_cmd: document.getElementById('cfgGeminiCmd').value.trim(),
       gemini_api_key: document.getElementById('cfgGeminiKey').value.trim()
     })

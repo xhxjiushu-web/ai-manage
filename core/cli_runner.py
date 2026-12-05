@@ -134,6 +134,51 @@ def discover_clis() -> dict[str, dict[str, Any]]:
     }
 
 
+def get_available_models() -> dict[str, list[dict[str, str]]]:
+    """Dynamically reads local Codex models_cache.json + standard Gemini/Claude CLI model options."""
+    # 1. GPT / Codex from local ~/.codex/models_cache.json
+    gpt_models: list[dict[str, str]] = [{"id": "", "label": "默认（跟随 Codex 配置）"}]
+    mc = Path.home() / ".codex" / "models_cache.json"
+    if mc.is_file():
+        try:
+            raw_models = json.loads(mc.read_text(encoding="utf-8", errors="replace")).get("models", [])
+            seen: set[str] = set()
+            for m in raw_models:
+                slug = (m.get("slug") or m.get("id") or "").strip()
+                if not slug or slug in seen:
+                    continue
+                seen.add(slug)
+                disp = (m.get("display_name") or slug).strip()
+                gpt_models.append({"id": slug, "label": f"{disp} ({slug})" if disp != slug else slug})
+        except Exception:
+            pass
+    if len(gpt_models) == 1:
+        gpt_models.extend([
+            {"id": "gpt-5.5", "label": "gpt-5.5"},
+            {"id": "gpt-5.6-luna", "label": "gpt-5.6-luna"},
+            {"id": "gpt-5.6-terra", "label": "gpt-5.6-terra"},
+        ])
+
+    # 2. Claude Code official CLI aliases
+    claude_models: list[dict[str, str]] = [
+        {"id": "", "label": "默认（跟随 Claude Code）"},
+        {"id": "sonnet", "label": "Claude Sonnet（主力均衡）"},
+        {"id": "opus", "label": "Claude Opus（深度旗舰）"},
+        {"id": "haiku", "label": "Claude Haiku（极速省流）"},
+    ]
+
+    # 3. Gemini / Antigravity CLI options
+    gemini_models: list[dict[str, str]] = [
+        {"id": "", "label": "默认（跟随 Antigravity）"},
+        {"id": "gemini-4-neon", "label": "Gemini 4 Neon（工程主力）"},
+        {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen（极速省流）"},
+        {"id": "gemini-4-carbon", "label": "Gemini 4 Carbon（深度思考）"},
+        {"id": "gemini-4-argon", "label": "Gemini 4 Argon（重型推理）"},
+    ]
+
+    return {"gemini": gemini_models, "claude": claude_models, "gpt": gpt_models}
+
+
 def get_typing_agents(task_id: int) -> list[str]:
     with _LOCK:
         return sorted(_ACTIVE_RUNS.get(task_id, set()))
