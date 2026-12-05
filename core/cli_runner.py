@@ -64,8 +64,11 @@ def load_cli_config() -> dict[str, Any]:
         },
         "timeout_seconds": int(cli.get("timeout_seconds", 120)),
         "gemini_model": (cli.get("gemini_model") or "").strip(),
+        "gemini_effort": (cli.get("gemini_effort") or "").strip(),
         "claude_model": (cli.get("claude_model") or "").strip(),
+        "claude_effort": (cli.get("claude_effort") or "").strip(),
         "gpt_model": (cli.get("gpt_model") or "").strip(),
+        "gpt_effort": (cli.get("gpt_effort") or "").strip(),
         "gemini_cmd": (cli.get("gemini_cmd") or "").strip(),
         "gemini_api_key": (cli.get("gemini_api_key") or "").strip(),
         "gemini_api_model": (cli.get("gemini_api_model") or "gemini-2.5-flash").strip(),
@@ -80,7 +83,12 @@ def save_cli_config(updates: dict[str, Any]) -> dict[str, Any]:
         for ag in ("gemini", "claude", "gpt"):
             if ag in updates["auto_reply"]:
                 ar[ag] = bool(updates["auto_reply"][ag])
-    for key in ("gemini_model", "claude_model", "gpt_model", "gemini_cmd", "gemini_api_key", "gemini_api_model"):
+    for key in (
+        "gemini_model", "gemini_effort",
+        "claude_model", "claude_effort",
+        "gpt_model", "gpt_effort",
+        "gemini_cmd", "gemini_api_key", "gemini_api_model",
+    ):
         if key in updates and updates[key] is not None:
             cli[key] = str(updates[key]).strip()
     if "timeout_seconds" in updates:
@@ -134,10 +142,12 @@ def discover_clis() -> dict[str, dict[str, Any]]:
     }
 
 
-def get_available_models() -> dict[str, list[dict[str, str]]]:
-    """Dynamically reads local Codex models_cache.json + standard Gemini/Claude CLI model options."""
-    # 1. GPT / Codex from local ~/.codex/models_cache.json
-    gpt_models: list[dict[str, str]] = [{"id": "", "label": "默认（跟随 Codex 配置）"}]
+def get_available_models() -> dict[str, list[dict[str, Any]]]:
+    """Dynamically reads local Codex models_cache.json + full Claude & Antigravity models & efforts."""
+    default_gpt_efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
+    gpt_models: list[dict[str, Any]] = [
+        {"id": "", "label": "默认（跟随 Codex 配置）", "efforts": default_gpt_efforts}
+    ]
     mc = Path.home() / ".codex" / "models_cache.json"
     if mc.is_file():
         try:
@@ -149,31 +159,45 @@ def get_available_models() -> dict[str, list[dict[str, str]]]:
                     continue
                 seen.add(slug)
                 disp = (m.get("display_name") or slug).strip()
-                gpt_models.append({"id": slug, "label": f"{disp} ({slug})" if disp != slug else slug})
+                effs = [e.get("effort") for e in (m.get("supported_reasoning_levels") or []) if e.get("effort")]
+                gpt_models.append({
+                    "id": slug,
+                    "label": f"{disp} ({slug})" if disp != slug else slug,
+                    "efforts": effs or ["low", "medium", "high", "xhigh"],
+                })
         except Exception:
             pass
-    if len(gpt_models) == 1:
-        gpt_models.extend([
-            {"id": "gpt-5.5", "label": "gpt-5.5"},
-            {"id": "gpt-5.6-luna", "label": "gpt-5.6-luna"},
-            {"id": "gpt-5.6-terra", "label": "gpt-5.6-terra"},
-        ])
 
-    # 2. Claude Code official CLI aliases
-    claude_models: list[dict[str, str]] = [
-        {"id": "", "label": "默认（跟随 Claude Code）"},
-        {"id": "sonnet", "label": "Claude Sonnet（主力均衡）"},
-        {"id": "opus", "label": "Claude Opus（深度旗舰）"},
-        {"id": "haiku", "label": "Claude Haiku（极速省流）"},
+    claude_efforts = ["low", "medium", "high", "max"]
+    claude_models: list[dict[str, Any]] = [
+        {"id": "", "label": "默认（跟随 Claude Code）", "efforts": claude_efforts},
+        {"id": "claude-opus-5-5", "label": "Claude Opus 5.5（旗舰）", "efforts": claude_efforts},
+        {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5（主力）", "efforts": claude_efforts},
+        {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5（极速）", "efforts": claude_efforts},
+        {"id": "claude-mythos-5-2", "label": "Claude Mythos 5.2", "efforts": claude_efforts},
+        {"id": "claude-mythos-5-2-fast", "label": "Claude Mythos 5.2 Fast", "efforts": claude_efforts},
+        {"id": "claude-fable-5-2", "label": "Claude Fable 5.2", "efforts": claude_efforts},
+        {"id": "claude-fable-5-2-fast", "label": "Claude Fable 5.2 Fast", "efforts": claude_efforts},
+        {"id": "claude-opus-5", "label": "Claude Opus 5", "efforts": claude_efforts},
+        {"id": "claude-sonnet-5", "label": "Claude Sonnet 5", "efforts": claude_efforts},
+        {"id": "claude-opus-4-8", "label": "Claude Opus 4.8", "efforts": claude_efforts},
+        {"id": "claude-opus-4-7", "label": "Claude Opus 4.7", "efforts": claude_efforts},
+        {"id": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6", "efforts": claude_efforts},
+        {"id": "claude-haiku-4-5", "label": "Claude Haiku 4.5", "efforts": claude_efforts},
+        {"id": "opus", "label": "Alias: opus (最新 Opus)", "efforts": claude_efforts},
+        {"id": "sonnet", "label": "Alias: sonnet (最新 Sonnet)", "efforts": claude_efforts},
+        {"id": "haiku", "label": "Alias: haiku (最新 Haiku)", "efforts": claude_efforts},
     ]
 
-    # 3. Gemini / Antigravity CLI options
-    gemini_models: list[dict[str, str]] = [
-        {"id": "", "label": "默认（跟随 Antigravity）"},
-        {"id": "gemini-4-neon", "label": "Gemini 4 Neon（工程主力）"},
-        {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen（极速省流）"},
-        {"id": "gemini-4-carbon", "label": "Gemini 4 Carbon（深度思考）"},
-        {"id": "gemini-4-argon", "label": "Gemini 4 Argon（重型推理）"},
+    agy_efforts = ["low", "medium", "high", "xhigh", "max"]
+    gemini_models: list[dict[str, Any]] = [
+        {"id": "", "label": "默认（跟随 Antigravity）", "efforts": agy_efforts},
+        {"id": "gemini-4-neon", "label": "Gemini 4 Neon（工程主力）", "efforts": agy_efforts},
+        {"id": "gemini-4-carbon", "label": "Gemini 4 Carbon（深度旗舰）", "efforts": agy_efforts},
+        {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen（极速省流）", "efforts": agy_efforts},
+        {"id": "gemini-4-argon", "label": "Gemini 4 Argon（重型推理）", "efforts": agy_efforts},
+        {"id": "claude-opus-5-5", "label": "Claude Opus 5.5 (Antigravity)", "efforts": agy_efforts},
+        {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5 (Antigravity)", "efforts": agy_efforts},
     ]
 
     return {"gemini": gemini_models, "claude": claude_models, "gpt": gpt_models}
@@ -231,10 +255,12 @@ def _build_group_prompt(detail: dict[str, Any], agent: str, latest_user_msg: str
     )
 
 
-def _call_claude_cli(binary: str, prompt: str, cwd: str, env: dict[str, str], timeout: int, readonly: bool, model: str = "") -> tuple[bool, str]:
+def _call_claude_cli(binary: str, prompt: str, cwd: str, env: dict[str, str], timeout: int, readonly: bool, model: str = "", effort: str = "") -> tuple[bool, str]:
     cmd = [binary, "-p", "--output-format", "text"]
     if model:
         cmd.extend(["--model", model])
+    if effort:
+        cmd.extend(["--effort", effort])
     if readonly:
         cmd.extend(["--permission-mode", "plan"])
     res = subprocess.run(
@@ -255,12 +281,14 @@ def _call_claude_cli(binary: str, prompt: str, cwd: str, env: dict[str, str], ti
     return True, out
 
 
-def _call_codex_cli(binary: str, prompt: str, cwd: str, env: dict[str, str], timeout: int, readonly: bool, model: str = "") -> tuple[bool, str]:
+def _call_codex_cli(binary: str, prompt: str, cwd: str, env: dict[str, str], timeout: int, readonly: bool, model: str = "", effort: str = "") -> tuple[bool, str]:
     tmp_out = Path(tempfile.gettempdir()) / f"codex_reply_{os.getpid()}_{threading.get_ident()}.txt"
     try:
         cmd = [binary, "exec", "--skip-git-repo-check", "-o", str(tmp_out)]
         if model:
             cmd.extend(["-m", model])
+        if effort:
+            cmd.extend(["-c", f'model_reasoning_effort="{effort}"'])
         if readonly:
             cmd.extend(["--sandbox", "read-only"])
         cmd.append("-")
@@ -307,7 +335,7 @@ def _call_gemini_backend(
         bin_path = info["path"]
         is_agy = "agy" in Path(bin_path).name.lower()
         if is_agy:
-            effort = {"fast": "low", "standard": "medium", "deep": "high"}.get(model_tier, "low")
+            effort = cli_cfg.get("gemini_effort") or {"fast": "low", "standard": "medium", "deep": "high"}.get(model_tier, "low")
             cmd = [bin_path, "-p", prompt, "--output-format", "text", "--disable-slash-commands", "--effort", effort]
             if cli_cfg.get("gemini_model"):
                 cmd.extend(["--model", cli_cfg["gemini_model"]])
@@ -366,12 +394,20 @@ def _run_single_agent(task_id: int, agent: str, latest_user_msg: str) -> None:
             if not info["available"]:
                 db.post_message(task_id, "system", "⚠️ 未找到 `claude.EXE`，请在右侧使用 MCP 口令联动 Claude。")
                 return
-            ok, reply = _call_claude_cli(info["path"], prompt, cwd, env, timeout, readonly, model=cli_cfg.get("claude_model", ""))
+            ok, reply = _call_claude_cli(
+                info["path"], prompt, cwd, env, timeout, readonly,
+                model=cli_cfg.get("claude_model", ""),
+                effort=cli_cfg.get("claude_effort", ""),
+            )
         elif agent == "gpt":
             if not info["available"]:
                 db.post_message(task_id, "system", "⚠️ 未找到 `codex.exe`，请在右侧使用 MCP 口令联动 GPT/Codex。")
                 return
-            ok, reply = _call_codex_cli(info["path"], prompt, cwd, env, timeout, readonly, model=cli_cfg.get("gpt_model", ""))
+            ok, reply = _call_codex_cli(
+                info["path"], prompt, cwd, env, timeout, readonly,
+                model=cli_cfg.get("gpt_model", ""),
+                effort=cli_cfg.get("gpt_effort", ""),
+            )
         else:
             ok, reply = _call_gemini_backend(
                 info,

@@ -206,19 +206,28 @@
 
   <aside class="rightbar">
     <div class="box">
-      <h4>⚡ 群聊自动回应与模型切换 <button class="sm" onclick="openCliModal()">高级</button></h4>
-      <div style="display:flex;flex-direction:column;gap:7px;font-size:12px;">
+      <h4>⚡ 模型与思考强度切换 <button class="sm" onclick="openCliModal()">高级</button></h4>
+      <div style="display:flex;flex-direction:column;gap:8px;font-size:12px;">
         <div>
           <label><input type="checkbox" id="chkAutoGemini" onchange="saveAutoToggles()" /> 🔵 Gemini <span id="stCliGemini" style="color:var(--muted)"></span></label>
-          <select id="sideModelGemini" style="width:100%;margin-top:3px;padding:4px 6px;font-size:11.5px;" onchange="onSideModelChange('gemini')"></select>
+          <div style="display:grid;grid-template-columns:1fr 86px;gap:4px;margin-top:3px;">
+            <select id="sideModelGemini" style="width:100%;padding:4px 6px;font-size:11.5px;" onchange="onSideModelChange('gemini')"></select>
+            <select id="sideEffortGemini" style="width:100%;padding:4px 5px;font-size:11.5px;" onchange="onSideEffortChange('gemini')" title="思考强度"></select>
+          </div>
         </div>
         <div>
           <label><input type="checkbox" id="chkAutoClaude" onchange="saveAutoToggles()" /> 🟠 Claude <span id="stCliClaude" style="color:var(--muted)"></span></label>
-          <select id="sideModelClaude" style="width:100%;margin-top:3px;padding:4px 6px;font-size:11.5px;" onchange="onSideModelChange('claude')"></select>
+          <div style="display:grid;grid-template-columns:1fr 86px;gap:4px;margin-top:3px;">
+            <select id="sideModelClaude" style="width:100%;padding:4px 6px;font-size:11.5px;" onchange="onSideModelChange('claude')"></select>
+            <select id="sideEffortClaude" style="width:100%;padding:4px 5px;font-size:11.5px;" onchange="onSideEffortChange('claude')" title="思考强度"></select>
+          </div>
         </div>
         <div>
           <label><input type="checkbox" id="chkAutoGpt" onchange="saveAutoToggles()" /> 🟢 GPT/Codex <span id="stCliGpt" style="color:var(--muted)"></span></label>
-          <select id="sideModelGpt" style="width:100%;margin-top:3px;padding:4px 6px;font-size:11.5px;" onchange="onSideModelChange('gpt')"></select>
+          <div style="display:grid;grid-template-columns:1fr 86px;gap:4px;margin-top:3px;">
+            <select id="sideModelGpt" style="width:100%;padding:4px 6px;font-size:11.5px;" onchange="onSideModelChange('gpt')"></select>
+            <select id="sideEffortGpt" style="width:100%;padding:4px 5px;font-size:11.5px;" onchange="onSideEffortChange('gpt')" title="思考强度"></select>
+          </div>
         </div>
       </div>
     </div>
@@ -335,19 +344,22 @@
     <div id="cliDiscovered" style="display:flex;flex-direction:column;gap:6px;"></div>
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
       <div>
-        <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">🔵 Gemini 模型</div>
+        <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">🔵 Gemini 模型 & 思考强度</div>
         <select id="selCfgGemini" style="width:100%;" onchange="toggleCustomModel('Gemini')"></select>
         <input id="cfgGeminiModel" style="width:100%;margin-top:4px;display:none;" placeholder="输入自定义 Gemini 模型名" />
+        <select id="selEffGemini" style="width:100%;margin-top:4px;"></select>
       </div>
       <div>
-        <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">🟠 Claude 模型</div>
+        <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">🟠 Claude 模型 & 思考强度</div>
         <select id="selCfgClaude" style="width:100%;" onchange="toggleCustomModel('Claude')"></select>
         <input id="cfgClaudeModel" style="width:100%;margin-top:4px;display:none;" placeholder="输入自定义 Claude 模型名" />
+        <select id="selEffClaude" style="width:100%;margin-top:4px;"></select>
       </div>
       <div>
-        <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">🟢 GPT/Codex 模型</div>
+        <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">🟢 GPT/Codex 模型 & 思考强度</div>
         <select id="selCfgGpt" style="width:100%;" onchange="toggleCustomModel('Gpt')"></select>
         <input id="cfgGptModel" style="width:100%;margin-top:4px;display:none;" placeholder="输入自定义 Codex 模型名" />
+        <select id="selEffGpt" style="width:100%;margin-top:4px;"></select>
       </div>
     </div>
     <label style="font-size:12px;color:var(--muted);margin-bottom:-6px;">Gemini 命令行路径（选填，如安装 agy / gemini CLI 后填入路径）</label>
@@ -748,6 +760,24 @@ function insertMention(tag) {
   inp.focus();
 }
 
+let cachedModels = { gemini: [], claude: [], gpt: [] };
+const EFFORT_LABELS = {
+  '': '强度:默认', low: 'Low 低', medium: 'Medium 中', high: 'High 高',
+  xhigh: 'XHigh 超高', max: 'Max 满血', ultra: 'Ultra 极限'
+};
+
+function fillEffortSelect(selEl, efforts, currentVal) {
+  const list = [''].concat(efforts && efforts.length ? efforts : ['low', 'medium', 'high']);
+  selEl.innerHTML = list.map(e => `<option value="${e}">${EFFORT_LABELS[e] || e}</option>`).join('');
+  selEl.value = list.includes(currentVal || '') ? (currentVal || '') : '';
+}
+
+function getEffortsForModel(ag, modelId) {
+  const list = cachedModels[ag] || [];
+  const found = list.find(m => m.id === (modelId || ''));
+  return found ? found.efforts : (list[0]?.efforts || ['low', 'medium', 'high']);
+}
+
 function fillModelSelect(selEl, list, currentVal, allowCustom) {
   const opts = (list || []).map(m => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`);
   const known = (list || []).some(m => m.id === (currentVal || ''));
@@ -764,22 +794,37 @@ function fillModelSelect(selEl, list, currentVal, allowCustom) {
 function toggleCustomModel(cap) {
   const sel = document.getElementById('selCfg' + cap);
   const inp = document.getElementById('cfg' + cap + 'Model');
+  const ag = cap.toLowerCase();
   if (sel.value === '__custom__') {
     inp.style.display = 'block';
     inp.focus();
   } else {
     inp.style.display = 'none';
     inp.value = sel.value;
+    const effEl = document.getElementById('selEff' + cap);
+    fillEffortSelect(effEl, getEffortsForModel(ag, sel.value), effEl.value);
   }
 }
 
 async function onSideModelChange(ag) {
   const cap = ag[0].toUpperCase() + ag.slice(1);
   const val = document.getElementById('sideModel' + cap).value;
+  const effEl = document.getElementById('sideEffort' + cap);
+  fillEffortSelect(effEl, getEffortsForModel(ag, val), effEl.value);
   const payload = {};
   payload[ag + '_model'] = val;
+  payload[ag + '_effort'] = effEl.value;
   await api('/api/cli-config', { method: 'POST', body: JSON.stringify(payload) });
-  toast(`已切换 ${ag.toUpperCase()} 模型为：${val || '默认'}`);
+  toast(`已切换 ${ag.toUpperCase()} 为：${val || '默认'} (${effEl.value || '默认强度'})`);
+}
+
+async function onSideEffortChange(ag) {
+  const cap = ag[0].toUpperCase() + ag.slice(1);
+  const eff = document.getElementById('sideEffort' + cap).value;
+  const payload = {};
+  payload[ag + '_effort'] = eff;
+  await api('/api/cli-config', { method: 'POST', body: JSON.stringify(payload) });
+  toast(`已切换 ${ag.toUpperCase()} 思考强度为：${EFFORT_LABELS[eff] || eff}`);
 }
 
 async function refreshCliConfig() {
@@ -793,10 +838,14 @@ async function refreshCliConfig() {
     document.getElementById('stCliGemini').textContent = disc.gemini?.available ? `(${disc.gemini.mode})` : '(仅MCP)';
     document.getElementById('stCliClaude').textContent = disc.claude?.available ? '(CLI就绪)' : '(未找到)';
     document.getElementById('stCliGpt').textContent = disc.gpt?.available ? '(CLI就绪)' : '(未找到)';
-    const models = d.models || {};
-    fillModelSelect(document.getElementById('sideModelGemini'), models.gemini, d.config.gemini_model, false);
-    fillModelSelect(document.getElementById('sideModelClaude'), models.claude, d.config.claude_model, false);
-    fillModelSelect(document.getElementById('sideModelGpt'), models.gpt, d.config.gpt_model, false);
+    cachedModels = d.models || cachedModels;
+    ['gemini', 'claude', 'gpt'].forEach(ag => {
+      const cap = ag[0].toUpperCase() + ag.slice(1);
+      const mVal = d.config[ag + '_model'] || '';
+      const eVal = d.config[ag + '_effort'] || '';
+      fillModelSelect(document.getElementById('sideModel' + cap), cachedModels[ag], mVal, false);
+      fillEffortSelect(document.getElementById('sideEffort' + cap), getEffortsForModel(ag, mVal), eVal);
+    });
     return d;
   } catch (e) { return null; }
 }
@@ -819,14 +868,15 @@ async function openCliModal() {
   openModal('cliModal');
   const d = await refreshCliConfig();
   if (!d) return;
-  const models = d.models || {};
-  fillModelSelect(document.getElementById('selCfgGemini'), models.gemini, d.config.gemini_model, true);
-  fillModelSelect(document.getElementById('selCfgClaude'), models.claude, d.config.claude_model, true);
-  fillModelSelect(document.getElementById('selCfgGpt'), models.gpt, d.config.gpt_model, true);
   ['Gemini', 'Claude', 'Gpt'].forEach(cap => {
+    const ag = cap.toLowerCase();
+    const mVal = d.config[ag + '_model'] || '';
+    const eVal = d.config[ag + '_effort'] || '';
+    fillModelSelect(document.getElementById('selCfg' + cap), cachedModels[ag], mVal, true);
+    fillEffortSelect(document.getElementById('selEff' + cap), getEffortsForModel(ag, mVal), eVal);
     const inp = document.getElementById('cfg' + cap + 'Model');
     inp.style.display = 'none';
-    inp.value = d.config[cap.toLowerCase() + '_model'] || '';
+    inp.value = mVal;
   });
   document.getElementById('cfgGeminiCmd').value = d.config.gemini_cmd || '';
   document.getElementById('cfgGeminiKey').value = d.config.gemini_api_key || '';
@@ -849,8 +899,11 @@ async function saveCliSettings() {
     method: 'POST',
     body: JSON.stringify({
       gemini_model: pickVal('Gemini'),
+      gemini_effort: document.getElementById('selEffGemini').value,
       claude_model: pickVal('Claude'),
+      claude_effort: document.getElementById('selEffClaude').value,
       gpt_model: pickVal('Gpt'),
+      gpt_effort: document.getElementById('selEffGpt').value,
       gemini_cmd: document.getElementById('cfgGeminiCmd').value.trim(),
       gemini_api_key: document.getElementById('cfgGeminiKey').value.trim()
     })

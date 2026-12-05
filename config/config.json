@@ -26,8 +26,11 @@
     },
     "timeout_seconds": 120,
     "gemini_model": "",
+    "gemini_effort": "",
     "claude_model": "",
+    "claude_effort": "",
     "gpt_model": "",
+    "gpt_effort": "",
     "gemini_cmd": "",
     "gemini_api_key": "",
     "gemini_api_model": "gemini-2.5-flash"
