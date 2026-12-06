@@ -284,6 +284,11 @@ class RequestHandler(BaseHTTPRequestHandler):
                 threading.Thread(target=self._graceful_exit, daemon=True).start()
                 return
 
+            if path == "/api/restart":
+                self._send_json({"ok": True, "message": "正在重启后台服务，请稍候..."})
+                threading.Thread(target=self._graceful_restart, daemon=True).start()
+                return
+
             m = re.fullmatch(r"/api/tasks/(\d+)/([a-z-]+)", path)
             if m:
                 tid = int(m.group(1))
@@ -392,6 +397,30 @@ class RequestHandler(BaseHTTPRequestHandler):
     def _graceful_exit(self) -> None:
         self.server.watchdog.stop()
         self.server.shutdown()
+        os._exit(0)
+
+    def _graceful_restart(self) -> None:
+        time.sleep(0.25)
+        self.server.watchdog.stop()
+        self.server.shutdown()
+        self.server.server_close()
+        cmd = [sys.executable, "-X", "utf8", str(ROOT_DIR / "web_server.py"), "--no-browser"]
+        flags = 0
+        if os.name == "nt":
+            flags = (
+                getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            )
+        subprocess.Popen(
+            cmd,
+            cwd=str(ROOT_DIR),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=flags,
+            close_fds=True,
+        )
         os._exit(0)
 
 

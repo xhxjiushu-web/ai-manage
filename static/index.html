@@ -129,6 +129,7 @@
     <button onclick="openAnalytics()">📊 协同统计</button>
     <button onclick="openDiagnostics()">🩺 自检 & MCP</button>
     <button class="primary" onclick="openModal('newTaskModal')">+ 发布新任务</button>
+    <button class="warn" onclick="restartServer()" title="热重启后台服务以加载最新代码或恢复异常">🔄 重启服务</button>
     <button class="danger" onclick="shutdownServer()">退出后台</button>
   </div>
 </header>
@@ -1190,6 +1191,22 @@ function copyPrompt(agent) {
     txt = `请调用 ai-manage MCP 的 get_task_detail(task_id=${t.id}) 查看任务状态，并以 agent="${agent}" 使用 post_message 在统一群聊面板回复用户。`;
   }
   copyText(txt);
+}
+
+async function restartServer() {
+  if (!confirm('确认重启 AI-Manage 后台服务？重启期间当前页面会自动等待并刷新。')) return;
+  toast('🔄 正在重启后台服务，请稍候...');
+  try { await api('/api/restart', { method: 'POST', body: '{}' }); } catch (e) {}
+  const pill = document.getElementById('proxyPill');
+  if (pill) { pill.className = 'pill warn'; pill.textContent = '🔄 后台重启中...'; }
+  for (let i = 0; i < 20; i++) {
+    await new Promise(r => setTimeout(r, 800));
+    try {
+      const r = await fetch('/api/status');
+      if (r.ok) { location.reload(); return; }
+    } catch (e) {}
+  }
+  toast('后台未能在 16 秒内恢复，请手动双击 启动AI协同中枢.bat');
 }
 
 async function shutdownServer() {

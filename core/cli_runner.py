@@ -663,17 +663,35 @@ def _call_gemini_backend(
                 continue
 
             etype = str(ev.get("type") or ev.get("event") or "").lower()
-            if "think" in etype or ev.get("thinking"):
+            if etype == "step_update" and isinstance(ev.get("step_update"), dict):
+                su = ev["step_update"]
+                stype = str(su.get("step_type") or "").lower()
+                tdelta = su.get("text_delta") or ""
+                th_delta = su.get("thinking_delta") or su.get("thinking") or ""
+                if isinstance(th_delta, str) and th_delta.strip():
+                    _activity_event(task_id, "gemini", "think", f"💭 思考：{th_delta.strip()[:120]}", phase="💭 正在深度思考...")
+                elif stype and stype not in ("user_input", "system_message", "agent_response"):
+                    tlabel = su.get("tool_name") or su.get("name") or stype
+                    if su.get("state") == "ACTIVE":
+                        _activity_event(task_id, "gemini", "tool", f"🛠️ 执行：{tlabel}", phase=f"🛠️ 正在执行 {tlabel}...")
+                if isinstance(tdelta, str) and tdelta:
+                    text_parts.append(tdelta)
+                    _activity_set_text(task_id, "gemini", "".join(text_parts))
+            elif etype in ("result", "final", "turn_complete"):
+                r_obj = ev.get("result")
+                if isinstance(r_obj, dict):
+                    r = r_obj.get("response") or r_obj.get("text") or r_obj.get("content") or ""
+                else:
+                    r = r_obj or ev.get("response") or ev.get("text") or ev.get("content") or ""
+                if isinstance(r, str) and r.strip():
+                    final_text = r.strip()
+                    _activity_set_text(task_id, "gemini", final_text)
+            elif "think" in etype or ev.get("thinking"):
                 th = str(ev.get("thinking") or ev.get("text") or ev.get("content") or "").strip()
                 _activity_event(task_id, "gemini", "think", f"💭 思考：{th[:120]}", phase="💭 正在深度思考...")
             elif "tool" in etype:
                 tname = ev.get("name") or ev.get("tool") or etype
                 _activity_event(task_id, "gemini", "tool", f"🛠️ 工具：{tname}", phase=f"🛠️ 正在执行 {tname}...")
-            elif etype in ("result", "final", "turn_complete"):
-                r = ev.get("result") or ev.get("text") or ev.get("content") or ""
-                if isinstance(r, str) and r.strip():
-                    final_text = r.strip()
-                    _activity_set_text(task_id, "gemini", final_text)
             else:
                 # Generic streaming text / assistant message extraction
                 msg = ev.get("message")
@@ -738,7 +756,7 @@ def _run_single_agent(task_id: int, agent: str, latest_user_msg: str) -> None:
         can_write = (detail["status"] == "IMPLEMENTING") and has_ws and cli_cfg.get("allow_workspace_write", True)
         readonly = not can_write
         if can_write:
-            timeout = max(timeout, 300)
+            timeout = max(timeout, 600)
         prompt = _build_group_prompt(detail, agent, latest_user_msg, can_write=can_write)
 
         _activity_start(
