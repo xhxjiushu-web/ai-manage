@@ -624,6 +624,8 @@ async function refreshTasks() {
   if (activeTaskId) await loadTaskDetail(activeTaskId);
 }
 
+let forceScrollBottom = true, lastRenderedTaskId = null, lastRenderedMsgCount = 0;
+
 async function selectTask(id) {
   if (kanbanMode) {
     kanbanMode = false;
@@ -631,11 +633,13 @@ async function selectTask(id) {
     document.getElementById('kanbanView').style.display = 'none';
   }
   activeTaskId = id;
+  forceScrollBottom = true;
   await loadTaskDetail(id);
 }
 
 function setTab(tab) {
   currentTab = tab;
+  if (tab === 'chat') forceScrollBottom = true;
   ['chat', 'council', 'handoffs', 'files'].forEach(k => {
     document.getElementById('tab' + k[0].toUpperCase() + k.slice(1)).classList.toggle('active', k === tab);
   });
@@ -716,6 +720,10 @@ function renderTask(t) {
 
   const feed = document.getElementById('feedArea');
   if (currentTab === 'chat') {
+    const prevScrollTop = feed.scrollTop;
+    const wasNearBottom = (feed.scrollHeight - feed.scrollTop - feed.clientHeight) < 120;
+    const taskChanged = lastRenderedTaskId !== t.id;
+    const hasNewMsg = t.messages.length > lastRenderedMsgCount;
     const msgsHtml = t.messages.map(m => {
       let retryBtn = '';
       if (m.sender === 'system' && /回复失败|响应超时|调用异常|急停触发/.test(m.content || '')) {
@@ -747,7 +755,15 @@ function renderTask(t) {
         ${a.partial_text && !a.done ? `<div class="act-preview">${escapeHtml(a.partial_text)}</div>` : ''}
       </div>`).join('');
     feed.innerHTML = msgsHtml + actHtml;
-    if (acts.some(a => !a.done)) { feed.scrollTop = feed.scrollHeight; }
+    if (forceScrollBottom || taskChanged || hasNewMsg || wasNearBottom) {
+      feed.scrollTop = feed.scrollHeight;
+      requestAnimationFrame(() => { feed.scrollTop = feed.scrollHeight; });
+      forceScrollBottom = false;
+    } else {
+      feed.scrollTop = prevScrollTop;
+    }
+    lastRenderedTaskId = t.id;
+    lastRenderedMsgCount = t.messages.length;
   } else if (currentTab === 'council') {
     const map = {};
     t.proposals.forEach(p => map[p.agent] = p);
