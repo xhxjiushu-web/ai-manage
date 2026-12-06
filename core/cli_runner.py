@@ -35,6 +35,86 @@ _ACTIVE_RUNS: dict[int, set[str]] = {}
 _DISCUSSION_STATE: dict[int, dict[str, Any]] = {}
 _DISCUSSION_CANCEL: dict[int, threading.Event] = {}
 _LIVE_ACTIVITY: dict[int, dict[str, dict[str, Any]]] = {}
+_RUNNING_PROCS: dict[tuple[int, str], subprocess.Popen] = {}
+_KILLED_KEYS: set[tuple[int, str]] = set()
+
+
+def _register_proc(task_id: int, agent: str, proc: subprocess.Popen) -> None:
+    with _LOCK:
+        _KILLED_KEYS.discard((task_id, agent))
+        _RUNNING_PROCS[(task_id, agent)] = proc
+
+
+def _unregister_proc(task_id: int, agent: str, proc: subprocess.Popen) -> None:
+    with _LOCK:
+        if _RUNNING_PROCS.get((task_id, agent)) is proc:
+            _RUNNING_PROCS.pop((task_id, agent), None)
+
+
+def _terminate_proc_tree(proc: subprocess.Popen) -> None:
+    try:
+        if os.name == "nt" and proc.pid:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=5,
+            )
+    except Exception:
+        pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+
+def kill_all_agents(task_id: int | None = None) -> dict[str, Any]:
+    """Global Kill Switch: immediately terminates active CLI subprocesses & discussions."""
+    killed: list[str] = []
+    procs_to_kill: list[tuple[tuple[int, str], subprocess.Popen]] = []
+    with _LOCK:
+        for tid, ev in list(_DISCUSSION_CANCEL.items()):
+            if task_id is None or tid == task_id:
+                ev.set()
+                _DISCUSSION_STATE[tid] = {"active": False}
+        for key, proc in list(_RUNNING_PROCS.items()):
+            tid, ag = key
+            if task_id is None or tid == task_id:
+                _KILLED_KEYS.add(key)
+                procs_to_kill.append((key, proc))
+                _RUNNING_PROCS.pop(key, None)
+                killed.append(f"#{tid}:{ag}")
+        if task_id is None:
+            _ACTIVE_RUNS.clear()
+        else:
+            _ACTIVE_RUNS.pop(task_id, None)
+
+    for (tid, ag), proc in procs_to_kill:
+        _terminate_proc_tree(proc)
+        _activity_finish(tid, ag, False, "已被用户急停中止")
+
+    if task_id is not None and killed:
+        db.post_message(task_id, "system", f"⏹️ **急停触发**：已立即中止 {', '.join(killed)} 的后台进程。")
+    return {"killed": killed, "count": len(killed)}
+
+
+def retry_single_agent(task_id: int, agent: str, custom_prompt: str = "") -> dict[str, Any]:
+    """Manually re-runs a single AI with the latest user message (or custom feedback prompt)."""
+    ag = (agent or "").strip().lower()
+    if ag not in ("gemini", "claude", "gpt"):
+        return {"started": False, "message": f"未知 AI: {agent}"}
+    prompt = (custom_prompt or "").strip()
+    if not prompt:
+        detail = db.get_task_detail(task_id)
+        for m in reversed(detail.get("messages", [])):
+            if m.get("sender") == "user" and (m.get("content") or "").strip():
+                prompt = m["content"].strip()
+                break
+        if not prompt:
+            prompt = f"{detail['title']}\n{detail['description']}"
+    else:
+        db.post_message(task_id, "user", f"@{ag} {prompt}")
+    launched = dispatch_group_reply(task_id, prompt, target_agents=[ag])
+    return {"started": bool(launched), "launched": launched}
 
 
 def _activity_start(task_id: int, agent: str, model: str, effort: str) -> None:
@@ -439,6 +519,7 @@ def _call_claude_cli(
         encoding="utf-8",
         errors="replace",
     )
+    _register_proc(task_id, "claude", proc)
     assert proc.stdin and proc.stdout and proc.stderr
     try:
         proc.stdin.write(prompt)
@@ -453,42 +534,44 @@ def _call_claude_cli(
     final_result = ""
     accumulated_text = ""
     deadline = time.time() + timeout
+    try:
+        for raw_line in proc.stdout:
+            if time.time() > deadline:
+                _terminate_proc_tree(proc)
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
 
-    for raw_line in proc.stdout:
-        if time.time() > deadline:
-            proc.kill()
-            raise subprocess.TimeoutExpired(cmd, timeout)
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            ev = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+            etype = ev.get("type", "")
+            if etype == "assistant":
+                msg = ev.get("message") or {}
+                for blk in msg.get("content") or []:
+                    btype = blk.get("type", "")
+                    if btype == "thinking":
+                        th = (blk.get("thinking") or "").strip()
+                        _activity_event(task_id, "claude", "think", f"💭 思考：{th[:120]}", phase="💭 正在深度思考...")
+                    elif btype == "tool_use":
+                        tname = blk.get("name", "tool")
+                        _activity_event(task_id, "claude", "tool", f"🛠️ 调用工具：{tname}", phase=f"🛠️ 正在执行 {tname}...")
+                    elif btype == "text":
+                        txt = blk.get("text") or ""
+                        if txt:
+                            accumulated_text = txt
+                            _activity_set_text(task_id, "claude", accumulated_text)
+            elif etype == "result":
+                res_txt = (ev.get("result") or "").strip()
+                if res_txt:
+                    final_result = res_txt
+                    _activity_set_text(task_id, "claude", final_result)
 
-        etype = ev.get("type", "")
-        if etype == "assistant":
-            msg = ev.get("message") or {}
-            for blk in msg.get("content") or []:
-                btype = blk.get("type", "")
-                if btype == "thinking":
-                    th = (blk.get("thinking") or "").strip()
-                    _activity_event(task_id, "claude", "think", f"💭 思考：{th[:120]}", phase="💭 正在深度思考...")
-                elif btype == "tool_use":
-                    tname = blk.get("name", "tool")
-                    _activity_event(task_id, "claude", "tool", f"🛠️ 调用工具：{tname}", phase=f"🛠️ 正在执行 {tname}...")
-                elif btype == "text":
-                    txt = blk.get("text") or ""
-                    if txt:
-                        accumulated_text = txt
-                        _activity_set_text(task_id, "claude", accumulated_text)
-        elif etype == "result":
-            res_txt = (ev.get("result") or "").strip()
-            if res_txt:
-                final_result = res_txt
-                _activity_set_text(task_id, "claude", final_result)
-
-    proc.wait(timeout=10)
+        proc.wait(timeout=10)
+    finally:
+        _unregister_proc(task_id, "claude", proc)
     t_err.join(timeout=3)
     err = "".join(stderr_chunks).strip()
     out = final_result or accumulated_text.strip()
@@ -536,6 +619,7 @@ def _call_codex_cli(
             encoding="utf-8",
             errors="replace",
         )
+        _register_proc(task_id, "gpt", proc)
         assert proc.stdin and proc.stdout and proc.stderr
         try:
             proc.stdin.write(prompt)
@@ -549,37 +633,40 @@ def _call_codex_cli(
 
         streamed_msg = ""
         deadline = time.time() + timeout
-        for raw_line in proc.stdout:
-            if time.time() > deadline:
-                proc.kill()
-                raise subprocess.TimeoutExpired(cmd, timeout)
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                ev = json.loads(line)
-            except json.JSONDecodeError:
-                continue
+        try:
+            for raw_line in proc.stdout:
+                if time.time() > deadline:
+                    _terminate_proc_tree(proc)
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
 
-            etype = ev.get("type", "")
-            item = ev.get("item") or {}
-            itype = item.get("type", "")
-            if etype == "turn.started":
-                _activity_event(task_id, "gpt", "think", "💭 Codex 已接单，正在推理分析...", phase="💭 正在推理分析...")
-            elif itype == "reasoning":
-                rtxt = (item.get("text") or "").strip()
-                if rtxt:
-                    _activity_event(task_id, "gpt", "think", f"💭 推理：{rtxt[:120]}", phase="💭 正在深度推理...")
-            elif itype in ("command_execution", "mcp_tool_call", "file_change"):
-                detail_txt = item.get("command") or item.get("tool") or itype
-                _activity_event(task_id, "gpt", "tool", f"🛠️ 执行：{detail_txt}", phase=f"🛠️ 正在执行 {itype}...")
-            elif itype == "agent_message":
-                txt = (item.get("text") or "").strip()
-                if txt:
-                    streamed_msg = txt
-                    _activity_set_text(task_id, "gpt", streamed_msg)
+                etype = ev.get("type", "")
+                item = ev.get("item") or {}
+                itype = item.get("type", "")
+                if etype == "turn.started":
+                    _activity_event(task_id, "gpt", "think", "💭 Codex 已接单，正在推理分析...", phase="💭 正在推理分析...")
+                elif itype == "reasoning":
+                    rtxt = (item.get("text") or "").strip()
+                    if rtxt:
+                        _activity_event(task_id, "gpt", "think", f"💭 推理：{rtxt[:120]}", phase="💭 正在深度推理...")
+                elif itype in ("command_execution", "mcp_tool_call", "file_change"):
+                    detail_txt = item.get("command") or item.get("tool") or itype
+                    _activity_event(task_id, "gpt", "tool", f"🛠️ 执行：{detail_txt}", phase=f"🛠️ 正在执行 {itype}...")
+                elif itype == "agent_message":
+                    txt = (item.get("text") or "").strip()
+                    if txt:
+                        streamed_msg = txt
+                        _activity_set_text(task_id, "gpt", streamed_msg)
 
-        proc.wait(timeout=10)
+            proc.wait(timeout=10)
+        finally:
+            _unregister_proc(task_id, "gpt", proc)
         t_err.join(timeout=3)
         file_text = tmp_out.read_text(encoding="utf-8", errors="replace").strip() if tmp_out.is_file() else ""
         stderr_text = "".join(stderr_chunks).strip()
@@ -640,6 +727,7 @@ def _call_gemini_backend(
             encoding="utf-8",
             errors="replace",
         )
+        _register_proc(task_id, "gemini", proc)
         assert proc.stdout and proc.stderr
         stderr_chunks: list[str] = []
         t_err = threading.Thread(target=lambda: stderr_chunks.append(proc.stderr.read()), daemon=True)
@@ -648,68 +736,71 @@ def _call_gemini_backend(
         text_parts: list[str] = []
         final_text = ""
         deadline = time.time() + timeout
-        for raw_line in proc.stdout:
-            if time.time() > deadline:
-                proc.kill()
-                raise subprocess.TimeoutExpired(cmd, timeout)
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                ev = json.loads(line)
-            except json.JSONDecodeError:
-                text_parts.append(line)
-                _activity_set_text(task_id, "gemini", "\n".join(text_parts))
-                continue
+        try:
+            for raw_line in proc.stdout:
+                if time.time() > deadline:
+                    _terminate_proc_tree(proc)
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except json.JSONDecodeError:
+                    text_parts.append(line)
+                    _activity_set_text(task_id, "gemini", "\n".join(text_parts))
+                    continue
 
-            etype = str(ev.get("type") or ev.get("event") or "").lower()
-            if etype == "step_update" and isinstance(ev.get("step_update"), dict):
-                su = ev["step_update"]
-                stype = str(su.get("step_type") or "").lower()
-                tdelta = su.get("text_delta") or ""
-                th_delta = su.get("thinking_delta") or su.get("thinking") or ""
-                if isinstance(th_delta, str) and th_delta.strip():
-                    _activity_event(task_id, "gemini", "think", f"💭 思考：{th_delta.strip()[:120]}", phase="💭 正在深度思考...")
-                elif stype and stype not in ("user_input", "system_message", "agent_response"):
-                    tlabel = su.get("tool_name") or su.get("name") or stype
-                    if su.get("state") == "ACTIVE":
-                        _activity_event(task_id, "gemini", "tool", f"🛠️ 执行：{tlabel}", phase=f"🛠️ 正在执行 {tlabel}...")
-                if isinstance(tdelta, str) and tdelta:
-                    text_parts.append(tdelta)
-                    _activity_set_text(task_id, "gemini", "".join(text_parts))
-            elif etype in ("result", "final", "turn_complete"):
-                r_obj = ev.get("result")
-                if isinstance(r_obj, dict):
-                    r = r_obj.get("response") or r_obj.get("text") or r_obj.get("content") or ""
-                else:
-                    r = r_obj or ev.get("response") or ev.get("text") or ev.get("content") or ""
-                if isinstance(r, str) and r.strip():
-                    final_text = r.strip()
-                    _activity_set_text(task_id, "gemini", final_text)
-            elif "think" in etype or ev.get("thinking"):
-                th = str(ev.get("thinking") or ev.get("text") or ev.get("content") or "").strip()
-                _activity_event(task_id, "gemini", "think", f"💭 思考：{th[:120]}", phase="💭 正在深度思考...")
-            elif "tool" in etype:
-                tname = ev.get("name") or ev.get("tool") or etype
-                _activity_event(task_id, "gemini", "tool", f"🛠️ 工具：{tname}", phase=f"🛠️ 正在执行 {tname}...")
-            else:
-                # Generic streaming text / assistant message extraction
-                msg = ev.get("message")
-                if isinstance(msg, dict):
-                    for blk in msg.get("content") or []:
-                        if isinstance(blk, dict):
-                            if blk.get("type") == "thinking":
-                                _activity_event(task_id, "gemini", "think", f"💭 思考：{(blk.get('thinking') or '')[:120]}", phase="💭 正在思考...")
-                            elif blk.get("type") == "text" and blk.get("text"):
-                                final_text = blk["text"]
-                                _activity_set_text(task_id, "gemini", final_text)
-                else:
-                    chunk = ev.get("delta") or ev.get("text") or ev.get("content")
-                    if isinstance(chunk, str) and chunk:
-                        text_parts.append(chunk)
+                etype = str(ev.get("type") or ev.get("event") or "").lower()
+                if etype == "step_update" and isinstance(ev.get("step_update"), dict):
+                    su = ev["step_update"]
+                    stype = str(su.get("step_type") or "").lower()
+                    tdelta = su.get("text_delta") or ""
+                    th_delta = su.get("thinking_delta") or su.get("thinking") or ""
+                    if isinstance(th_delta, str) and th_delta.strip():
+                        _activity_event(task_id, "gemini", "think", f"💭 思考：{th_delta.strip()[:120]}", phase="💭 正在深度思考...")
+                    elif stype and stype not in ("user_input", "system_message", "agent_response"):
+                        tlabel = su.get("tool_name") or su.get("name") or stype
+                        if su.get("state") == "ACTIVE":
+                            _activity_event(task_id, "gemini", "tool", f"🛠️ 执行：{tlabel}", phase=f"🛠️ 正在执行 {tlabel}...")
+                    if isinstance(tdelta, str) and tdelta:
+                        text_parts.append(tdelta)
                         _activity_set_text(task_id, "gemini", "".join(text_parts))
+                elif etype in ("result", "final", "turn_complete"):
+                    r_obj = ev.get("result")
+                    if isinstance(r_obj, dict):
+                        r = r_obj.get("response") or r_obj.get("text") or r_obj.get("content") or ""
+                    else:
+                        r = r_obj or ev.get("response") or ev.get("text") or ev.get("content") or ""
+                    if isinstance(r, str) and r.strip():
+                        final_text = r.strip()
+                        _activity_set_text(task_id, "gemini", final_text)
+                elif "think" in etype or ev.get("thinking"):
+                    th = str(ev.get("thinking") or ev.get("text") or ev.get("content") or "").strip()
+                    _activity_event(task_id, "gemini", "think", f"💭 思考：{th[:120]}", phase="💭 正在深度思考...")
+                elif "tool" in etype:
+                    tname = ev.get("name") or ev.get("tool") or etype
+                    _activity_event(task_id, "gemini", "tool", f"🛠️ 工具：{tname}", phase=f"🛠️ 正在执行 {tname}...")
+                else:
+                    # Generic streaming text / assistant message extraction
+                    msg = ev.get("message")
+                    if isinstance(msg, dict):
+                        for blk in msg.get("content") or []:
+                            if isinstance(blk, dict):
+                                if blk.get("type") == "thinking":
+                                    _activity_event(task_id, "gemini", "think", f"💭 思考：{(blk.get('thinking') or '')[:120]}", phase="💭 正在思考...")
+                                elif blk.get("type") == "text" and blk.get("text"):
+                                    final_text = blk["text"]
+                                    _activity_set_text(task_id, "gemini", final_text)
+                    else:
+                        chunk = ev.get("delta") or ev.get("text") or ev.get("content")
+                        if isinstance(chunk, str) and chunk:
+                            text_parts.append(chunk)
+                            _activity_set_text(task_id, "gemini", "".join(text_parts))
 
-        proc.wait(timeout=10)
+            proc.wait(timeout=10)
+        finally:
+            _unregister_proc(task_id, "gemini", proc)
         t_err.join(timeout=3)
         err = "".join(stderr_chunks).strip()
         out = (final_text or "".join(text_parts)).strip()
@@ -805,6 +896,12 @@ def _run_single_agent(task_id: int, agent: str, latest_user_msg: str) -> None:
                 readonly=readonly,
                 model_tier=detail.get("model_tier", "standard"),
             )
+
+        with _LOCK:
+            was_killed = (task_id, agent) in _KILLED_KEYS
+            _KILLED_KEYS.discard((task_id, agent))
+        if was_killed:
+            return
 
         _activity_finish(task_id, agent, ok, "" if ok else reply[:60])
 

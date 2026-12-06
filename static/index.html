@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>AI-Manage v2.0 智能联合指挥部</title>
+<title>AI-Manage v3.0 智能联合指挥部</title>
 <style>
   :root {
     --bg: #0b1120; --panel: #111827; --card: #1e293b; --border: #293548;
@@ -13,14 +13,19 @@
   }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
-  header { height: 54px; background: var(--panel); border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; padding: 0 14px; flex-shrink: 0; gap: 8px; }
-  .brand { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .pill { font-size: 11.5px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); display: inline-flex; align-items: center; gap: 5px; }
+  header { min-height: 50px; background: var(--panel); border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; padding: 6px 14px; flex-shrink: 0; gap: 8px; flex-wrap: wrap; }
+  .brand { font-weight: 700; font-size: 14.5px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .pill { font-size: 11.5px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
   .pill.ok { border-color: #166534; color: #86efac; background: #052e16; }
   .pill.bad { border-color: #991b1b; color: #fca5a5; background: #450a0a; }
   .pill.warn { border-color: #b45309; color: #fde68a; background: #451a03; }
   .hdr-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  button { cursor: pointer; border: 1px solid var(--border); background: var(--card); color: var(--text); border-radius: 8px; padding: 5px 11px; font-size: 12.5px; transition: .15s; }
+  .menu-wrap { position: relative; display: inline-block; }
+  .menu-pop { position: absolute; right: 0; top: calc(100% + 6px); min-width: 170px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 6px; display: none; flex-direction: column; gap: 4px; z-index: 60; box-shadow: 0 10px 28px rgba(0,0,0,.45); }
+  .menu-pop.open { display: flex; }
+  .menu-pop button { text-align: left; width: 100%; border: none; background: transparent; padding: 6px 10px; border-radius: 7px; }
+  .menu-pop button:hover { background: var(--card); }
+  button { cursor: pointer; border: 1px solid var(--border); background: var(--card); color: var(--text); border-radius: 8px; padding: 5px 10px; font-size: 12.5px; transition: .15s; white-space: nowrap; }
   button:hover { border-color: var(--accent); background: #26354d; }
   button.primary { background: #0284c7; border-color: #0ea5e9; color: #fff; font-weight: 600; }
   button.primary:hover { background: #0369a1; }
@@ -28,7 +33,32 @@
   button.warn { background: #b45309; border-color: #f59e0b; color: #fff; font-weight: 600; }
   button.danger { background: #991b1b; border-color: #ef4444; color: #fff; }
   button.sm { padding: 3px 7px; font-size: 11px; border-radius: 6px; }
-  .main { flex: 1; display: grid; grid-template-columns: 268px 1fr 300px; min-height: 0; }
+  .main { flex: 1; display: grid; grid-template-columns: 260px 1fr 296px; min-height: 0; }
+  .main.hide-left { grid-template-columns: 0px 1fr 296px; }
+  .main.hide-right { grid-template-columns: 260px 1fr 0px; }
+  .main.hide-both { grid-template-columns: 0px 1fr 0px; }
+  .main.hide-left .sidebar, .main.hide-both .sidebar { display: none; }
+  .main.hide-right .rightbar, .main.hide-both .rightbar { display: none; }
+  details.box { padding: 0; }
+  details.box > summary { list-style: none; cursor: pointer; padding: 8px 10px; font-size: 12.5px; font-weight: 600; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; user-select: none; }
+  details.box > summary::-webkit-details-marker { display: none; }
+  details.box > summary::after { content: "▸"; color: var(--muted); font-size: 11px; transition: transform .15s; }
+  details.box[open] > summary::after { transform: rotate(90deg); }
+  details.box .fold-body { padding: 0 10px 9px; display: flex; flex-direction: column; gap: 7px; border-top: 1px solid rgba(41,53,72,.6); padding-top: 8px; }
+  /* Colored Diff Viewer */
+  .diff-file { background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  .diff-hdr { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 11px; background: #162032; font-size: 12px; cursor: pointer; }
+  .diff-code { margin: 0; padding: 8px 0; background: #090e1a; font-family: Consolas, monospace; font-size: 11.8px; line-height: 1.48; overflow-x: auto; max-height: 360px; overflow-y: auto; }
+  .diff-line { padding: 0 10px; white-space: pre; }
+  .diff-add { background: rgba(34,197,94,.14); color: #86efac; }
+  .diff-del { background: rgba(239,68,68,.15); color: #fca5a5; }
+  .diff-hunk { background: rgba(56,189,248,.1); color: #7dd3fc; }
+  /* Kanban Board */
+  .kanban-board { flex: 1; display: grid; grid-template-columns: repeat(5, minmax(190px, 1fr)); gap: 10px; padding: 12px; overflow: auto; }
+  .kb-col { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 9px; display: flex; flex-direction: column; gap: 8px; min-height: 200px; }
+  .kb-col h4 { margin: 0; font-size: 12.5px; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+  .kb-card { background: var(--card); border: 1px solid var(--border); border-radius: 9px; padding: 8px 9px; cursor: pointer; display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+  .kb-card:hover { border-color: var(--accent); }
   .sidebar, .rightbar { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: 10px; gap: 8px; }
   .rightbar { border-right: none; border-left: 1px solid var(--border); }
   .filter-row { display: flex; gap: 4px; flex-wrap: wrap; }
@@ -118,19 +148,28 @@
 <body>
 <header>
   <div class="brand">
-    <span>⚡ AI-Manage v2.2</span>
+    <button class="sm" onclick="togglePane('left')" title="折叠/展开左侧任务栏">◧</button>
+    <span>⚡ AI-Manage v3.0</span>
     <span id="proxyPill" class="pill">检测代理中...</span>
     <span id="tokenPill" class="pill" style="cursor:pointer;" onclick="openAnalytics()" title="点击查看三家实时 Token 消耗与预算进度条">额度监控加载中...</span>
     <span id="stalePill" class="pill warn" style="display:none;"></span>
   </div>
   <div class="hdr-actions">
-    <button id="notifyBtn" onclick="toggleNotify()">🔔 提醒: 关</button>
-    <button onclick="openCliModal()">⚙️ 群聊引擎</button>
-    <button onclick="openAnalytics()">📊 协同统计</button>
-    <button onclick="openDiagnostics()">🩺 自检 & MCP</button>
-    <button class="primary" onclick="openModal('newTaskModal')">+ 发布新任务</button>
-    <button class="warn" onclick="restartServer()" title="热重启后台服务以加载最新代码或恢复异常">🔄 重启服务</button>
-    <button class="danger" onclick="shutdownServer()">退出后台</button>
+    <button id="kanbanBtn" onclick="toggleKanbanView()" title="切换多任务看板视图">📋 看板</button>
+    <div class="menu-wrap">
+      <button onclick="toggleToolsMenu(event)">🧰 工具 ▾</button>
+      <div id="toolsMenu" class="menu-pop">
+        <button id="notifyBtn" onclick="toggleNotify();closeToolsMenu()">🔔 提醒: 关</button>
+        <button onclick="openCliModal();closeToolsMenu()">⚙️ 群聊引擎高级设置</button>
+        <button onclick="openAnalytics();closeToolsMenu()">📊 协同与 Token 统计</button>
+        <button onclick="openDiagnostics();closeToolsMenu()">🩺 三端自检 & MCP 配置</button>
+      </div>
+    </div>
+    <button class="primary" onclick="openModal('newTaskModal')">+ 新任务</button>
+    <button class="danger" onclick="killAllAgents()" title="全局急停：立即中止所有运行中的 AI 进程">⏹️ 急停</button>
+    <button class="warn" onclick="restartServer()" title="热重启后台服务并自动刷新">🔄 重启</button>
+    <button onclick="shutdownServer()" title="退出后台服务">退出</button>
+    <button class="sm" onclick="togglePane('right')" title="折叠/展开右侧控制栏">◨</button>
   </div>
 </header>
 
@@ -148,9 +187,10 @@
   </aside>
 
   <section class="center">
+    <div id="kanbanView" class="kanban-board" style="display:none;"></div>
     <div id="emptyState" style="margin:auto;text-align:center;color:var(--muted);padding:24px;">
-      <h3>欢迎来到 AI-Manage v2.0 智能联合指挥部</h3>
-      <p>点击右上角 <b>「+ 发布新任务」</b>，体验三 AI 自主协商分工、二轮互评挑刺、<br/>自定义阶段流水线与人工审批门。</p>
+      <h3>欢迎来到 AI-Manage v3.0 智能联合指挥部</h3>
+      <p>点击右上角 <b>「+ 新任务」</b>，体验三 AI 自主协商分工、实时执行卡片、<br/>可视化代码 Diff 审阅、Git Worktree 隔离与全局急停保护。</p>
     </div>
 
     <div id="taskView" style="display:none;flex:1;flex-direction:column;min-height:0;">
@@ -255,45 +295,57 @@
     </div>
 
     <div class="box">
-      <h4>🎯 本次任务推荐切换档位</h4>
-      <div id="tierAdvice" style="color:#fde68a;line-height:1.55;">选择任务后显示对应档位建议</div>
-    </div>
-
-    <div class="box">
-      <h4>📋 一键复制三端接单口令（0风险 MCP）</h4>
-      <button onclick="copyPrompt('gemini')">🔵 复制给 Gemini (Antigravity)</button>
-      <button onclick="copyPrompt('claude')">🟠 复制给 Claude (VS Code)</button>
-      <button onclick="copyPrompt('gpt')">🟢 复制给 GPT / Codex (VS Code)</button>
-    </div>
-
-    <div class="box">
-      <h4>⚠️ 额度耗尽上报（由你决定换谁）</h4>
-      <div style="display:flex;gap:5px;flex-wrap:wrap;">
-        <button class="warn sm" onclick="markQuota('gemini')">Gemini耗尽</button>
-        <button class="warn sm" onclick="markQuota('claude')">Claude耗尽</button>
-        <button class="warn sm" onclick="markQuota('gpt')">GPT耗尽</button>
-      </div>
-    </div>
-
-    <div class="box">
-      <h4>🔒 防冲突文件锁</h4>
-      <div id="locksArea" style="color:var(--muted);">当前无锁定文件</div>
-    </div>
-
-    <div class="box">
-      <h4>🌿 Git 安全分支与结果归档</h4>
+      <h4>🌿 Git 安全分支与 Worktree</h4>
       <div id="gitInfo" class="mono">未绑定代码仓库</div>
-      <div style="display:flex;gap:5px;">
+      <div style="display:flex;gap:5px;flex-wrap:wrap;">
         <button class="success sm" onclick="gitAction('git-merge')">合并到主分支</button>
         <button class="danger sm" onclick="gitAction('git-rollback')">一键回滚</button>
+        <button class="sm" onclick="createWorktreePrompt()" title="为并行修改创建独立 Git Worktree 目录">🌳 建隔离 Worktree</button>
       </div>
       <div id="resultInfo" class="mono" style="color:#86efac;"></div>
     </div>
 
-    <div class="box">
-      <h4>📁 各 AI 隔离目录 <button class="sm" onclick="openFolder('D:\\ai-manage\\result')">打开 result</button></h4>
-      <div id="dirsArea" style="display:flex;flex-direction:column;gap:4px;">选择任务后显示</div>
-    </div>
+    <details class="box">
+      <summary>🔒 防冲突文件锁</summary>
+      <div class="fold-body">
+        <div id="locksArea" style="color:var(--muted);">当前无锁定文件</div>
+      </div>
+    </details>
+
+    <details class="box">
+      <summary>📋 三端 MCP 接单口令</summary>
+      <div class="fold-body">
+        <button onclick="copyPrompt('gemini')">🔵 复制给 Gemini (Antigravity)</button>
+        <button onclick="copyPrompt('claude')">🟠 复制给 Claude (VS Code)</button>
+        <button onclick="copyPrompt('gpt')">🟢 复制给 GPT / Codex (VS Code)</button>
+      </div>
+    </details>
+
+    <details class="box">
+      <summary>⚠️ 额度耗尽上报（手动换人）</summary>
+      <div class="fold-body">
+        <div style="display:flex;gap:5px;flex-wrap:wrap;">
+          <button class="warn sm" onclick="markQuota('gemini')">Gemini耗尽</button>
+          <button class="warn sm" onclick="markQuota('claude')">Claude耗尽</button>
+          <button class="warn sm" onclick="markQuota('gpt')">GPT耗尽</button>
+        </div>
+      </div>
+    </details>
+
+    <details class="box">
+      <summary>🎯 本次任务推荐档位</summary>
+      <div class="fold-body">
+        <div id="tierAdvice" style="color:#fde68a;line-height:1.55;">选择任务后显示对应档位建议</div>
+      </div>
+    </details>
+
+    <details class="box">
+      <summary>📁 各 AI 隔离目录</summary>
+      <div class="fold-body">
+        <button class="sm" onclick="openFolder('D:\\ai-manage\\result')">打开 result 目录</button>
+        <div id="dirsArea" style="display:flex;flex-direction:column;gap:4px;">选择任务后显示</div>
+      </div>
+    </details>
   </aside>
 </div>
 
@@ -545,6 +597,8 @@ async function refreshTasks() {
   if (statusFilter) params.set('status', statusFilter);
   if (q) params.set('q', decodeURIComponent(q));
   const { tasks } = await api('/api/tasks?' + params.toString());
+  cachedTaskList = tasks;
+  if (kanbanMode) renderKanbanBoard();
   const list = document.getElementById('taskList');
   list.innerHTML = tasks.length ? '' : '<div style="font-size:12px;color:var(--muted);padding:8px;">暂无匹配任务</div>';
   tasks.forEach(t => {
@@ -570,7 +624,15 @@ async function refreshTasks() {
   if (activeTaskId) await loadTaskDetail(activeTaskId);
 }
 
-async function selectTask(id) { activeTaskId = id; await loadTaskDetail(id); }
+async function selectTask(id) {
+  if (kanbanMode) {
+    kanbanMode = false;
+    document.getElementById('kanbanBtn').classList.remove('primary');
+    document.getElementById('kanbanView').style.display = 'none';
+  }
+  activeTaskId = id;
+  await loadTaskDetail(id);
+}
 
 function setTab(tab) {
   currentTab = tab;
@@ -639,29 +701,36 @@ function renderTask(t) {
   } else qBar.style.display = 'none';
   document.getElementById('netPauseBar').style.display = t.status === 'PAUSED_NETWORK' ? 'flex' : 'none';
 
-  // Live typing & multi-round discussion indicator
-  const typing = t.typing_agents || [];
+  // Live discussion phase banner (single-agent activity is shown in live cards below)
   const tb = document.getElementById('typingBar');
   document.getElementById('btnStartDiscuss').style.display = disc.active ? 'none' : 'inline-block';
   document.getElementById('btnStopDiscuss').style.display = disc.active ? 'inline-block' : 'none';
   if (disc.active) {
     tb.style.display = 'block';
+    const typing = t.typing_agents || [];
     const who = typing.length ? `（当前思考中：${typing.map(a => a.toUpperCase()).join('、')}）` : '';
     tb.textContent = `🗣️ ${disc.phase || '三方互相讨论中...'}${who}`;
-  } else if (typing.length) {
-    tb.style.display = 'block';
-    tb.textContent = `⏳ 正在后台思考并回复：${typing.map(a => a.toUpperCase()).join('、')}（强制走代理，请稍候几秒...）`;
   } else {
     tb.style.display = 'none';
   }
 
   const feed = document.getElementById('feedArea');
   if (currentTab === 'chat') {
-    const msgsHtml = t.messages.map(m => `
+    const msgsHtml = t.messages.map(m => {
+      let retryBtn = '';
+      if (m.sender === 'system' && /回复失败|响应超时|调用异常|急停触发/.test(m.content || '')) {
+        const mm = (m.content || '').match(/\b(GEMINI|CLAUDE|GPT)\b/i);
+        if (mm) {
+          const ag = mm[1].toLowerCase();
+          retryBtn = `<button class="sm primary" style="margin-left:8px;" onclick="retryAgent('${ag}')">🔁 仅重跑 ${mm[1].toUpperCase()}</button>`;
+        }
+      }
+      return `
       <div class="msg ${m.sender}">
-        <div class="msg-meta"><b>${m.sender.toUpperCase()}</b><span>${m.created_at}</span></div>
+        <div class="msg-meta"><b>${m.sender.toUpperCase()}</b><span>${m.created_at}${retryBtn}</span></div>
         ${renderMd(m.content)}
-      </div>`).join('');
+      </div>`;
+    }).join('');
     const acts = t.live_activity || [];
     const actHtml = acts.map(a => `
       <div class="act-card ${a.agent}">
@@ -696,13 +765,7 @@ function renderTask(t) {
       </div>`;
     }).join('') + `</div>`;
   } else if (currentTab === 'handoffs') {
-    feed.innerHTML = t.handoffs.length ? t.handoffs.map(h => `
-      <div class="msg ${h.from_agent}" style="max-width:100%;">
-        <div class="msg-meta"><b>[${h.stage}] ${h.from_agent.toUpperCase()} ➔ ${(h.to_agent||'').toUpperCase()}</b><span>${h.created_at}</span></div>
-        ${renderMd(h.summary)}
-        ${h.verified_artifacts.length ? `<div class="mono" style="margin-top:6px;">📎 已校验文件: ${escapeHtml(h.verified_artifacts.join(', '))}</div>` : ''}
-        ${h.git_diff_stat ? `<pre class="mono" style="background:var(--bg);padding:8px;border-radius:6px;margin-top:6px;">${escapeHtml(h.git_diff_stat)}</pre>` : ''}
-      </div>`).join('') : '<div style="color:var(--muted)">暂无阶段交付记录</div>';
+    renderDiffAndHandoffs(t);
   } else if (currentTab === 'files') {
     renderFilesTab(t.id);
   }
@@ -740,6 +803,181 @@ async function renderFilesTab(tid) {
   </div>`;
   const firstRow = feed.querySelector('.file-row');
   if (firstRow) firstRow.click();
+}
+
+function renderPatchLines(patch) {
+  if (!patch) return '<div class="diff-line" style="color:var(--muted);">(无文本行差异)</div>';
+  return patch.split('\n').map(line => {
+    let cls = 'diff-line';
+    if (line.startsWith('+') && !line.startsWith('+++')) cls += ' diff-add';
+    else if (line.startsWith('-') && !line.startsWith('---')) cls += ' diff-del';
+    else if (line.startsWith('@@')) cls += ' diff-hunk';
+    return `<div class="${cls}">${escapeHtml(line)}</div>`;
+  }).join('');
+}
+
+async function renderDiffAndHandoffs(t) {
+  const feed = document.getElementById('feedArea');
+  let diffHtml = '';
+  try {
+    const d = await api(`/api/tasks/${t.id}/diff`);
+    if (d.ok) {
+      const wts = (d.worktrees || []).map(w => {
+        const isIsolated = (w.path || '').includes('.ai-worktrees');
+        const rmBtn = isIsolated
+          ? `<button class="danger sm" onclick="removeWorktree('${escapeHtml(w.path).replace(/\\/g, '\\\\')}')">🧹 清理</button>`
+          : '<span class="badge st-DONE">主目录</span>';
+        return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid rgba(41,53,72,.5);">
+          <span class="mono" style="font-size:11.5px;">🌿 ${escapeHtml(w.branch || '-')} · ${escapeHtml(w.path || '')}</span>${rmBtn}
+        </div>`;
+      }).join('');
+      const filesHtml = d.files.length ? d.files.map((f, idx) => `
+        <div class="diff-file">
+          <div class="diff-hdr" onclick="const b=document.getElementById('diffBody_${idx}');b.style.display=b.style.display==='none'?'block':'none';">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="badge st-PLANNING">${escapeHtml(f.status)}</span>
+              <span class="mono">${escapeHtml(f.path)}</span>
+              <span style="color:#86efac;font-size:11.5px;">+${f.added}</span>
+              <span style="color:#fca5a5;font-size:11.5px;">-${f.deleted}</span>
+            </div>
+            <button class="warn sm" onclick="event.stopPropagation();rejectDiffFile('${escapeHtml(f.path).replace(/'/g, "\\'")}')">❌ 打回给 AI 修改</button>
+          </div>
+          <div id="diffBody_${idx}" class="diff-code">${renderPatchLines(f.patch)}</div>
+        </div>`).join('') : '<div style="color:var(--muted);font-size:12.5px;">当前工作区暂无未提交的代码改动。</div>';
+
+      diffHtml = `
+        <div class="box" style="gap:8px;">
+          <h4>🎨 实时彩色代码 Diff（分支：${escapeHtml(d.branch || '-')} · 共 ${d.files.length} 个变更文件）
+            <button class="sm" onclick="loadTaskDetail(${t.id})">🔄 刷新 Diff</button>
+          </h4>
+          ${filesHtml}
+        </div>
+        ${wts ? `<div class="box"><h4>🌳 Git Worktree 并发隔离列表 <button class="sm" onclick="createWorktreePrompt()">+ 新建 Worktree</button></h4>${wts}</div>` : ''}`;
+    } else {
+      diffHtml = `<div class="box"><span style="color:var(--muted);">🎨 代码 Diff：${escapeHtml(d.message || '未绑定 Git 工作区')}</span></div>`;
+    }
+  } catch (e) {
+    diffHtml = `<div class="box"><span style="color:#fca5a5;">加载 Diff 失败：${escapeHtml(e.message)}</span></div>`;
+  }
+
+  const handoffsHtml = t.handoffs.length ? t.handoffs.map(h => `
+    <div class="msg ${h.from_agent}" style="max-width:100%;">
+      <div class="msg-meta"><b>[${h.stage}] ${h.from_agent.toUpperCase()} ➔ ${(h.to_agent||'').toUpperCase()}</b><span>${h.created_at}</span></div>
+      ${renderMd(h.summary)}
+      ${h.verified_artifacts.length ? `<div class="mono" style="margin-top:6px;">📎 已校验文件: ${escapeHtml(h.verified_artifacts.join(', '))}</div>` : ''}
+      ${h.git_diff_stat ? `<pre class="mono" style="background:var(--bg);padding:8px;border-radius:6px;margin-top:6px;">${escapeHtml(h.git_diff_stat)}</pre>` : ''}
+    </div>`).join('') : '<div style="color:var(--muted);font-size:12.5px;">暂无阶段交付记录</div>';
+
+  feed.innerHTML = diffHtml + `<h4 style="margin:6px 0 0;color:#cbd5e1;font-size:13px;">📦 阶段交付历史</h4>` + handoffsHtml;
+}
+
+async function rejectDiffFile(filePath) {
+  if (!activeTaskId || !currentTask) return;
+  const defAg = currentTask.implementer || 'gpt';
+  const note = prompt(`打回文件「${filePath}」给 ${defAg.toUpperCase()} 修改，请输入你的修改意见：`);
+  if (!note || !note.trim()) return;
+  await retryAgent(defAg, `请针对文件 \`${filePath}\` 的当前改动进行修改：${note.trim()}`);
+  setTab('chat');
+}
+
+async function retryAgent(agent, customPrompt = '') {
+  if (!activeTaskId) return;
+  try {
+    await api(`/api/tasks/${activeTaskId}/retry-agent`, {
+      method: 'POST',
+      body: JSON.stringify({ agent, prompt: customPrompt })
+    });
+    toast(`🔁 已重新触发 ${agent.toUpperCase()} 执行`);
+    await loadTaskDetail(activeTaskId);
+  } catch (e) { toast('重跑失败: ' + e.message); }
+}
+
+async function killAllAgents() {
+  if (!confirm('确认触发全局急停？将立即终止所有正在运行的 AI CLI 进程。')) return;
+  const res = await api('/api/kill-all', { method: 'POST', body: JSON.stringify({ task_id: activeTaskId }) });
+  toast(res.count ? `⏹️ 已急停 ${res.count} 个进程 (${res.killed.join(', ')})` : '当前无运行中的 AI 进程');
+  if (activeTaskId) await loadTaskDetail(activeTaskId);
+}
+
+async function createWorktreePrompt() {
+  if (!activeTaskId) return toast('请先选择一个任务');
+  const ag = prompt('要为哪家 AI 创建独立 Git Worktree 隔离目录？（输入 gpt / claude / gemini / shared）', 'gpt');
+  if (!ag || !ag.trim()) return;
+  try {
+    const res = await api(`/api/tasks/${activeTaskId}/worktree-create`, { method: 'POST', body: JSON.stringify({ agent: ag.trim() }) });
+    toast(res.message);
+    await loadTaskDetail(activeTaskId);
+  } catch (e) { toast(e.message); }
+}
+
+async function removeWorktree(wtPath) {
+  if (!activeTaskId) return;
+  if (!confirm(`确定移除并清理 Worktree 目录？\n${wtPath}`)) return;
+  try {
+    const res = await api(`/api/tasks/${activeTaskId}/worktree-remove`, { method: 'POST', body: JSON.stringify({ path: wtPath }) });
+    toast(res.message);
+    await loadTaskDetail(activeTaskId);
+  } catch (e) { toast(e.message); }
+}
+
+let hideLeft = false, hideRight = false, kanbanMode = false, cachedTaskList = [];
+function togglePane(side) {
+  if (side === 'left') hideLeft = !hideLeft;
+  else hideRight = !hideRight;
+  const m = document.querySelector('.main');
+  m.classList.remove('hide-left', 'hide-right', 'hide-both');
+  if (hideLeft && hideRight) m.classList.add('hide-both');
+  else if (hideLeft) m.classList.add('hide-left');
+  else if (hideRight) m.classList.add('hide-right');
+}
+function toggleToolsMenu(e) {
+  e.stopPropagation();
+  document.getElementById('toolsMenu').classList.toggle('open');
+}
+function closeToolsMenu() {
+  const m = document.getElementById('toolsMenu');
+  if (m) m.classList.remove('open');
+}
+document.addEventListener('click', closeToolsMenu);
+
+function toggleKanbanView() {
+  kanbanMode = !kanbanMode;
+  document.getElementById('kanbanBtn').classList.toggle('primary', kanbanMode);
+  const kv = document.getElementById('kanbanView');
+  const tv = document.getElementById('taskView');
+  const es = document.getElementById('emptyState');
+  if (kanbanMode) {
+    kv.style.display = 'grid'; tv.style.display = 'none'; es.style.display = 'none';
+    renderKanbanBoard();
+  } else {
+    kv.style.display = 'none';
+    if (activeTaskId && currentTask) tv.style.display = 'flex';
+    else es.style.display = 'block';
+  }
+}
+
+function renderKanbanBoard() {
+  const cols = [
+    { key: 'NEGOTIATING', title: '🗣️ 协商中', match: s => s === 'NEGOTIATING' },
+    { key: 'AWAITING_APPROVAL', title: '🚦 待批准', match: s => s === 'AWAITING_APPROVAL' },
+    { key: 'IMPLEMENTING', title: '🛠️ 实施中', match: s => ['PLANNING','IMPLEMENTING','DIAGNOSIS','TESTING','PAUSED_QUOTA','PAUSED_NETWORK'].includes(s) },
+    { key: 'REVIEWING', title: '🔍 审查中', match: s => s === 'REVIEWING' },
+    { key: 'DONE', title: '✅ 已完成', match: s => s === 'DONE' },
+  ];
+  const kv = document.getElementById('kanbanView');
+  kv.innerHTML = cols.map(c => {
+    const items = cachedTaskList.filter(t => c.match(t.status));
+    return `<div class="kb-col">
+      <h4><span>${c.title}</span><span class="badge st-${c.key}">${items.length}</span></h4>
+      ${items.map(t => `<div class="kb-card" onclick="kanbanMode=false;document.getElementById('kanbanBtn').classList.remove('primary');document.getElementById('kanbanView').style.display='none';selectTask(${t.id});">
+        <b>#${t.id} ${escapeHtml(t.title)}</b>
+        <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between;">
+          <span>👑${t.commander||'-'} 🛠️${t.implementer||'-'}</span>
+          <span>提案 ${t.proposal_count}/3</span>
+        </div>
+      </div>`).join('') || '<span style="color:var(--muted);font-size:11.5px;">暂无任务</span>'}
+    </div>`;
+  }).join('');
 }
 
 async function previewFile(fp, el) {

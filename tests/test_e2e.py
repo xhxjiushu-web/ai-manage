@@ -111,7 +111,7 @@ def main() -> None:
         time.sleep(0.8)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open("http://127.0.0.1:8765/", timeout=3) as r:
-            assert r.status == 200 and "AI-Manage v2.0" in r.read().decode("utf-8")
+            assert r.status == 200 and "AI-Manage" in r.read().decode("utf-8")
         with opener.open("http://127.0.0.1:8765/api/analytics", timeout=3) as r:
             assert "agents" in json.loads(r.read().decode("utf-8"))
         with opener.open("http://127.0.0.1:8765/api/diagnostics", timeout=3) as r:

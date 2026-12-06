@@ -201,6 +201,15 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json({"files": diagnostics.list_task_files(int(m_files.group(1)))})
             return
 
+        m_diff = re.fullmatch(r"/api/tasks/(\d+)/diff", path)
+        if m_diff:
+            try:
+                d = db.get_task_detail(int(m_diff.group(1)))
+                self._send_json(git_ops.get_detailed_diff(d.get("workspace_path", "")))
+            except Exception as exc:
+                self._send_json({"ok": False, "message": str(exc), "files": [], "worktrees": []}, 400)
+            return
+
         m_task = re.fullmatch(r"/api/tasks/(\d+)", path)
         if m_task:
             try:
@@ -287,6 +296,12 @@ class RequestHandler(BaseHTTPRequestHandler):
             if path == "/api/restart":
                 self._send_json({"ok": True, "message": "正在重启后台服务，请稍候..."})
                 threading.Thread(target=self._graceful_restart, daemon=True).start()
+                return
+
+            if path == "/api/kill-all":
+                tid = body.get("task_id")
+                res = cli_runner.kill_all_agents(int(tid) if tid is not None else None)
+                self._send_json({"ok": True, **res})
                 return
 
             m = re.fullmatch(r"/api/tasks/(\d+)/([a-z-]+)", path)
@@ -388,6 +403,30 @@ class RequestHandler(BaseHTTPRequestHandler):
                     ok, msg = git_ops.rollback_task_branch(d["workspace_path"], d["git_branch"])
                     db.post_message(tid, "system", f"↩️ Git 回滚结果：{msg}")
                     self._send_json({"ok": ok, "message": msg, "task": db.get_task_detail(tid)})
+                    return
+                if action == "retry-agent":
+                    res = cli_runner.retry_single_agent(
+                        tid,
+                        agent=body.get("agent", ""),
+                        custom_prompt=body.get("prompt", ""),
+                    )
+                    self._send_json(res, 200 if res.get("started") else 400)
+                    return
+                if action == "worktree-create":
+                    d = db.get_task_detail(tid)
+                    ok, wt_path, msg = git_ops.create_task_worktree(
+                        d.get("workspace_path", ""), tid, agent=body.get("agent", "shared")
+                    )
+                    if ok:
+                        db.post_message(tid, "system", f"🌳 Worktree 隔离：{msg}")
+                    self._send_json({"ok": ok, "path": wt_path, "message": msg}, 200 if ok else 400)
+                    return
+                if action == "worktree-remove":
+                    d = db.get_task_detail(tid)
+                    ok, msg = git_ops.remove_worktree(d.get("workspace_path", ""), body.get("path", ""))
+                    if ok:
+                        db.post_message(tid, "system", f"🧹 Worktree 清理：{msg}")
+                    self._send_json({"ok": ok, "message": msg}, 200 if ok else 400)
                     return
 
             self._send_json({"error": "Not found"}, 404)
