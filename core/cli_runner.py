@@ -440,8 +440,11 @@ def _call_claude_cli(
         errors="replace",
     )
     assert proc.stdin and proc.stdout and proc.stderr
-    proc.stdin.write(prompt)
-    proc.stdin.close()
+    try:
+        proc.stdin.write(prompt)
+        proc.stdin.close()
+    except (BrokenPipeError, OSError):
+        pass
 
     stderr_chunks: list[str] = []
     t_err = threading.Thread(target=lambda: stderr_chunks.append(proc.stderr.read()), daemon=True)
@@ -519,7 +522,7 @@ def _call_codex_cli(
         if readonly:
             cmd.extend(["--sandbox", "read-only"])
         else:
-            cmd.extend(["--sandbox", "workspace-write", "--approve-for-me"])
+            cmd.append("--approve-for-me")
         cmd.append("-")
 
         proc = subprocess.Popen(
@@ -534,8 +537,11 @@ def _call_codex_cli(
             errors="replace",
         )
         assert proc.stdin and proc.stdout and proc.stderr
-        proc.stdin.write(prompt)
-        proc.stdin.close()
+        try:
+            proc.stdin.write(prompt)
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
 
         stderr_chunks: list[str] = []
         t_err = threading.Thread(target=lambda: stderr_chunks.append(proc.stderr.read()), daemon=True)
