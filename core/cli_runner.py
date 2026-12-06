@@ -12,6 +12,7 @@ Concurrent Official CLI Group-Chat Runner (core/cli_runner.py)
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -32,6 +34,89 @@ _LOCK = threading.Lock()
 _ACTIVE_RUNS: dict[int, set[str]] = {}
 _DISCUSSION_STATE: dict[int, dict[str, Any]] = {}
 _DISCUSSION_CANCEL: dict[int, threading.Event] = {}
+_LIVE_ACTIVITY: dict[int, dict[str, dict[str, Any]]] = {}
+
+
+def _activity_start(task_id: int, agent: str, model: str, effort: str) -> None:
+    ts = dt.datetime.now().strftime("%H:%M:%S")
+    with _LOCK:
+        task_map = _LIVE_ACTIVITY.setdefault(task_id, {})
+        task_map[agent] = {
+            "agent": agent,
+            "model": model or "default",
+            "effort": effort or "default",
+            "phase": "🚀 启动模型并加载上下文...",
+            "started_at": time.time(),
+            "finished_at": 0.0,
+            "done": False,
+            "partial_text": "",
+            "events": [{"ts": ts, "kind": "start", "text": f"启动 `{model or 'default'}`（强度: {effort or 'default'}）"}],
+        }
+
+
+def _activity_event(task_id: int, agent: str, kind: str, text: str, phase: str | None = None) -> None:
+    ts = dt.datetime.now().strftime("%H:%M:%S")
+    clean = (text or "").strip().replace("\n", " ")[:180]
+    with _LOCK:
+        card = (_LIVE_ACTIVITY.get(task_id) or {}).get(agent)
+        if not card:
+            return
+        if phase:
+            card["phase"] = phase
+        if clean:
+            evts = card["events"]
+            if not evts or evts[-1]["text"] != clean:
+                evts.append({"ts": ts, "kind": kind, "text": clean})
+                if len(evts) > 25:
+                    del evts[:-25]
+
+
+def _activity_set_text(task_id: int, agent: str, text: str, append: bool = False) -> None:
+    with _LOCK:
+        card = (_LIVE_ACTIVITY.get(task_id) or {}).get(agent)
+        if not card:
+            return
+        card["partial_text"] = (card["partial_text"] + text) if append else text
+        card["phase"] = f"✍️ 正在输出回复（已生成 {len(card['partial_text'])} 字）..."
+
+
+def _activity_finish(task_id: int, agent: str, ok: bool, note: str = "") -> None:
+    ts = dt.datetime.now().strftime("%H:%M:%S")
+    with _LOCK:
+        card = (_LIVE_ACTIVITY.get(task_id) or {}).get(agent)
+        if not card:
+            return
+        card["done"] = True
+        card["finished_at"] = time.time()
+        card["phase"] = "✅ 回复完成" if ok else f"⚠️ 执行结束（{note[:40]}）"
+        card["events"].append({"ts": ts, "kind": "done" if ok else "error", "text": card["phase"]})
+
+
+def get_live_activity(task_id: int) -> list[dict[str, Any]]:
+    now = time.time()
+    out: list[dict[str, Any]] = []
+    with _LOCK:
+        task_map = _LIVE_ACTIVITY.get(task_id) or {}
+        stale_keys = []
+        for ag, card in task_map.items():
+            # Keep finished cards visible for 12s so user can review steps, then clean up
+            if card["done"] and (now - card["finished_at"]) > 12.0:
+                stale_keys.append(ag)
+                continue
+            end_t = card["finished_at"] if card["done"] else now
+            out.append({
+                "agent": card["agent"],
+                "model": card["model"],
+                "effort": card["effort"],
+                "phase": card["phase"],
+                "done": card["done"],
+                "elapsed_sec": round(max(0.0, end_t - card["started_at"]), 1),
+                "partial_text": card["partial_text"][-1200:],
+                "events": list(card["events"]),
+            })
+        for k in stale_keys:
+            task_map.pop(k, None)
+    return out
 
 QUOTA_PATTERNS = (
     "rate limit",
@@ -311,37 +396,108 @@ def _build_group_prompt(detail: dict[str, Any], agent: str, latest_user_msg: str
     )
 
 
-def _call_claude_cli(binary: str, prompt: str, cwd: str, env: dict[str, str], timeout: int, readonly: bool, model: str = "", effort: str = "") -> tuple[bool, str]:
-    cmd = [binary, "-p", "--output-format", "text"]
+def _call_claude_cli(
+    task_id: int,
+    binary: str,
+    prompt: str,
+    cwd: str,
+    env: dict[str, str],
+    timeout: int,
+    readonly: bool,
+    model: str = "",
+    effort: str = "",
+) -> tuple[bool, str]:
+    cmd = [binary, "-p", "--output-format", "stream-json", "--verbose"]
     if model:
         cmd.extend(["--model", model])
     if effort:
         cmd.extend(["--effort", effort])
     if readonly:
         cmd.extend(["--permission-mode", "plan"])
-    res = subprocess.run(
+
+    proc = subprocess.Popen(
         cmd,
-        input=prompt,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         cwd=cwd,
         env=env,
-        capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=timeout,
     )
-    out = (res.stdout or "").strip()
-    err = (res.stderr or "").strip()
-    if res.returncode != 0:
-        return False, err or out or f"claude exited with code {res.returncode}"
+    assert proc.stdin and proc.stdout and proc.stderr
+    proc.stdin.write(prompt)
+    proc.stdin.close()
+
+    stderr_chunks: list[str] = []
+    t_err = threading.Thread(target=lambda: stderr_chunks.append(proc.stderr.read()), daemon=True)
+    t_err.start()
+
+    final_result = ""
+    accumulated_text = ""
+    deadline = time.time() + timeout
+
+    for raw_line in proc.stdout:
+        if time.time() > deadline:
+            proc.kill()
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+
+        etype = ev.get("type", "")
+        if etype == "assistant":
+            msg = ev.get("message") or {}
+            for blk in msg.get("content") or []:
+                btype = blk.get("type", "")
+                if btype == "thinking":
+                    th = (blk.get("thinking") or "").strip()
+                    _activity_event(task_id, "claude", "think", f"💭 思考：{th[:120]}", phase="💭 正在深度思考...")
+                elif btype == "tool_use":
+                    tname = blk.get("name", "tool")
+                    _activity_event(task_id, "claude", "tool", f"🛠️ 调用工具：{tname}", phase=f"🛠️ 正在执行 {tname}...")
+                elif btype == "text":
+                    txt = blk.get("text") or ""
+                    if txt:
+                        accumulated_text = txt
+                        _activity_set_text(task_id, "claude", accumulated_text)
+        elif etype == "result":
+            res_txt = (ev.get("result") or "").strip()
+            if res_txt:
+                final_result = res_txt
+                _activity_set_text(task_id, "claude", final_result)
+
+    proc.wait(timeout=10)
+    t_err.join(timeout=3)
+    err = "".join(stderr_chunks).strip()
+    out = final_result or accumulated_text.strip()
+    if proc.returncode != 0 and not out:
+        return False, err or f"claude exited with code {proc.returncode}"
+    if not out:
+        return False, err or "claude 返回为空"
     badge = f"> 🏷️ 实测运行：`{model or 'default'}` · 思考强度：`{effort or 'default'}`\n\n"
     return True, badge + out
 
 
-def _call_codex_cli(binary: str, prompt: str, cwd: str, env: dict[str, str], timeout: int, readonly: bool, model: str = "", effort: str = "") -> tuple[bool, str]:
+def _call_codex_cli(
+    task_id: int,
+    binary: str,
+    prompt: str,
+    cwd: str,
+    env: dict[str, str],
+    timeout: int,
+    readonly: bool,
+    model: str = "",
+    effort: str = "",
+) -> tuple[bool, str]:
     tmp_out = Path(tempfile.gettempdir()) / f"codex_reply_{os.getpid()}_{threading.get_ident()}.txt"
     try:
-        cmd = [binary, "exec", "--skip-git-repo-check", "-o", str(tmp_out)]
+        cmd = [binary, "exec", "--json", "--skip-git-repo-check", "-o", str(tmp_out)]
         if model:
             cmd.extend(["-m", model])
         if effort:
@@ -349,26 +505,67 @@ def _call_codex_cli(binary: str, prompt: str, cwd: str, env: dict[str, str], tim
         if readonly:
             cmd.extend(["--sandbox", "read-only"])
         cmd.append("-")
-        res = subprocess.run(
+
+        proc = subprocess.Popen(
             cmd,
-            input=prompt,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             cwd=cwd,
             env=env,
-            capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=timeout,
         )
+        assert proc.stdin and proc.stdout and proc.stderr
+        proc.stdin.write(prompt)
+        proc.stdin.close()
+
+        stderr_chunks: list[str] = []
+        t_err = threading.Thread(target=lambda: stderr_chunks.append(proc.stderr.read()), daemon=True)
+        t_err.start()
+
+        streamed_msg = ""
+        deadline = time.time() + timeout
+        for raw_line in proc.stdout:
+            if time.time() > deadline:
+                proc.kill()
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+            etype = ev.get("type", "")
+            item = ev.get("item") or {}
+            itype = item.get("type", "")
+            if etype == "turn.started":
+                _activity_event(task_id, "gpt", "think", "💭 Codex 已接单，正在推理分析...", phase="💭 正在推理分析...")
+            elif itype == "reasoning":
+                rtxt = (item.get("text") or "").strip()
+                if rtxt:
+                    _activity_event(task_id, "gpt", "think", f"💭 推理：{rtxt[:120]}", phase="💭 正在深度推理...")
+            elif itype in ("command_execution", "mcp_tool_call", "file_change"):
+                detail_txt = item.get("command") or item.get("tool") or itype
+                _activity_event(task_id, "gpt", "tool", f"🛠️ 执行：{detail_txt}", phase=f"🛠️ 正在执行 {itype}...")
+            elif itype == "agent_message":
+                txt = (item.get("text") or "").strip()
+                if txt:
+                    streamed_msg = txt
+                    _activity_set_text(task_id, "gpt", streamed_msg)
+
+        proc.wait(timeout=10)
+        t_err.join(timeout=3)
         file_text = tmp_out.read_text(encoding="utf-8", errors="replace").strip() if tmp_out.is_file() else ""
-        stdout_text = (res.stdout or "").strip()
-        stderr_text = (res.stderr or "").strip()
-        reply = file_text or stdout_text
-        if res.returncode != 0 and not reply:
-            return False, stderr_text or f"codex exited with code {res.returncode}"
+        stderr_text = "".join(stderr_chunks).strip()
+        reply = file_text or streamed_msg
+        if proc.returncode != 0 and not reply:
+            return False, stderr_text or f"codex exited with code {proc.returncode}"
         if not reply:
             return False, stderr_text or "codex 返回为空"
-        # Extract actual model & reasoning effort reported by codex CLI header
         m_mod = re.search(r"(?im)^model:\s*(.+)$", stderr_text)
         m_eff = re.search(r"(?im)^reasoning effort:\s*(.+)$", stderr_text)
         real_mod = m_mod.group(1).strip() if m_mod else (model or "default")
@@ -384,6 +581,7 @@ def _call_codex_cli(binary: str, prompt: str, cwd: str, env: dict[str, str], tim
 
 
 def _call_gemini_backend(
+    task_id: int,
     info: dict[str, Any],
     cli_cfg: dict[str, Any],
     prompt: str,
@@ -399,24 +597,78 @@ def _call_gemini_backend(
         is_agy = "agy" in Path(bin_path).name.lower()
         if is_agy:
             effort = cli_cfg.get("gemini_effort") or {"fast": "low", "standard": "medium", "deep": "high"}.get(model_tier, "low")
-            cmd = [bin_path, "-p", prompt, "--output-format", "text", "--disable-slash-commands", "--effort", effort]
+            cmd = [bin_path, "-p", prompt, "--output-format", "stream-json", "--disable-slash-commands", "--effort", effort]
             if cli_cfg.get("gemini_model"):
                 cmd.extend(["--model", cli_cfg["gemini_model"]])
         else:
             cmd = [bin_path, "-p", prompt]
-        res = subprocess.run(
+
+        proc = subprocess.Popen(
             cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             cwd=cwd,
             env=env,
-            capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=timeout,
         )
-        out = (res.stdout or "").strip()
-        err = (res.stderr or "").strip()
-        if res.returncode == 0 and out:
+        assert proc.stdout and proc.stderr
+        stderr_chunks: list[str] = []
+        t_err = threading.Thread(target=lambda: stderr_chunks.append(proc.stderr.read()), daemon=True)
+        t_err.start()
+
+        text_parts: list[str] = []
+        final_text = ""
+        deadline = time.time() + timeout
+        for raw_line in proc.stdout:
+            if time.time() > deadline:
+                proc.kill()
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                text_parts.append(line)
+                _activity_set_text(task_id, "gemini", "\n".join(text_parts))
+                continue
+
+            etype = str(ev.get("type") or ev.get("event") or "").lower()
+            if "think" in etype or ev.get("thinking"):
+                th = str(ev.get("thinking") or ev.get("text") or ev.get("content") or "").strip()
+                _activity_event(task_id, "gemini", "think", f"💭 思考：{th[:120]}", phase="💭 正在深度思考...")
+            elif "tool" in etype:
+                tname = ev.get("name") or ev.get("tool") or etype
+                _activity_event(task_id, "gemini", "tool", f"🛠️ 工具：{tname}", phase=f"🛠️ 正在执行 {tname}...")
+            elif etype in ("result", "final", "turn_complete"):
+                r = ev.get("result") or ev.get("text") or ev.get("content") or ""
+                if isinstance(r, str) and r.strip():
+                    final_text = r.strip()
+                    _activity_set_text(task_id, "gemini", final_text)
+            else:
+                # Generic streaming text / assistant message extraction
+                msg = ev.get("message")
+                if isinstance(msg, dict):
+                    for blk in msg.get("content") or []:
+                        if isinstance(blk, dict):
+                            if blk.get("type") == "thinking":
+                                _activity_event(task_id, "gemini", "think", f"💭 思考：{(blk.get('thinking') or '')[:120]}", phase="💭 正在思考...")
+                            elif blk.get("type") == "text" and blk.get("text"):
+                                final_text = blk["text"]
+                                _activity_set_text(task_id, "gemini", final_text)
+                else:
+                    chunk = ev.get("delta") or ev.get("text") or ev.get("content")
+                    if isinstance(chunk, str) and chunk:
+                        text_parts.append(chunk)
+                        _activity_set_text(task_id, "gemini", "".join(text_parts))
+
+        proc.wait(timeout=10)
+        t_err.join(timeout=3)
+        err = "".join(stderr_chunks).strip()
+        out = (final_text or "".join(text_parts)).strip()
+        if proc.returncode == 0 and out:
             g_mod = cli_cfg.get("gemini_model") or "default"
             g_eff = cli_cfg.get("gemini_effort") or model_tier
             badge = f"> 🏷️ 实测运行：`{g_mod}` · 思考强度：`{g_eff}`\n\n"
@@ -457,26 +709,36 @@ def _run_single_agent(task_id: int, agent: str, latest_user_msg: str) -> None:
         readonly = detail["status"] in ("NEGOTIATING", "AWAITING_APPROVAL", "REVIEWING") or not detail["workspace_path"]
         prompt = _build_group_prompt(detail, agent, latest_user_msg)
 
+        _activity_start(
+            task_id,
+            agent,
+            cli_cfg.get(f"{agent}_model", ""),
+            cli_cfg.get(f"{agent}_effort", ""),
+        )
+
         if agent == "claude":
             if not info["available"]:
+                _activity_finish(task_id, agent, False, "未找到 claude.EXE")
                 db.post_message(task_id, "system", "⚠️ 未找到 `claude.EXE`，请在右侧使用 MCP 口令联动 Claude。")
                 return
             ok, reply = _call_claude_cli(
-                info["path"], prompt, cwd, env, timeout, readonly,
+                task_id, info["path"], prompt, cwd, env, timeout, readonly,
                 model=cli_cfg.get("claude_model", ""),
                 effort=cli_cfg.get("claude_effort", ""),
             )
         elif agent == "gpt":
             if not info["available"]:
+                _activity_finish(task_id, agent, False, "未找到 codex.exe")
                 db.post_message(task_id, "system", "⚠️ 未找到 `codex.exe`，请在右侧使用 MCP 口令联动 GPT/Codex。")
                 return
             ok, reply = _call_codex_cli(
-                info["path"], prompt, cwd, env, timeout, readonly,
+                task_id, info["path"], prompt, cwd, env, timeout, readonly,
                 model=cli_cfg.get("gpt_model", ""),
                 effort=cli_cfg.get("gpt_effort", ""),
             )
         else:
             ok, reply = _call_gemini_backend(
+                task_id,
                 info,
                 cli_cfg,
                 prompt,
@@ -487,6 +749,8 @@ def _run_single_agent(task_id: int, agent: str, latest_user_msg: str) -> None:
                 readonly=readonly,
                 model_tier=detail.get("model_tier", "standard"),
             )
+
+        _activity_finish(task_id, agent, ok, "" if ok else reply[:60])
 
         if not ok:
             if reply.startswith("NO_CLI:"):
@@ -518,8 +782,10 @@ def _run_single_agent(task_id: int, agent: str, latest_user_msg: str) -> None:
 
         db.post_message(task_id, agent, clean_reply or reply)
     except subprocess.TimeoutExpired:
+        _activity_finish(task_id, agent, False, "响应超时")
         db.post_message(task_id, "system", f"⏳ `{agent.upper()}` 响应超时（已自动中止，绝不重试）。")
     except Exception as exc:
+        _activity_finish(task_id, agent, False, str(exc))
         db.post_message(task_id, "system", f"⚠️ `{agent.upper()}` 调用异常：{exc}")
     finally:
         with _LOCK:

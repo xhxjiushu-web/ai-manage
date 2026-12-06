@@ -208,6 +208,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 detail = db.get_task_detail(tid)
                 detail["typing_agents"] = cli_runner.get_typing_agents(tid)
                 detail["discussion"] = cli_runner.get_discussion_state(tid)
+                detail["live_activity"] = cli_runner.get_live_activity(tid)
                 self._send_json(detail)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, 404)

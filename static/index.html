@@ -97,6 +97,15 @@
   .bar-bg { height: 8px; background: #0f172a; border-radius: 999px; overflow: hidden; border: 1px solid var(--border); margin-top: 4px; }
   .bar-fill { height: 100%; border-radius: 999px; transition: width .3s; }
   .bar-ok { background: #22c55e; } .bar-warn { background: #f59e0b; } .bar-bad { background: #ef4444; }
+  @keyframes pulseDot { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.8); } }
+  .act-card { background: #0f172a; border: 1px solid #334155; border-radius: 12px; padding: 10px 13px; font-size: 12.5px; display: flex; flex-direction: column; gap: 6px; }
+  .act-card.gemini { border-left: 4px solid var(--gemini); }
+  .act-card.claude { border-left: 4px solid var(--claude); }
+  .act-card.gpt { border-left: 4px solid var(--gpt); }
+  .act-hdr { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .pulse-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); display: inline-block; animation: pulseDot 1.2s infinite; }
+  .act-steps { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: #cbd5e1; max-height: 120px; overflow-y: auto; padding-left: 6px; border-left: 2px solid #1e293b; }
+  .act-preview { background: #090e1a; border: 1px solid #1e293b; border-radius: 8px; padding: 8px 10px; font-size: 12.5px; color: #e2e8f0; max-height: 150px; overflow-y: auto; white-space: pre-wrap; }
   table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   th, td { border-bottom: 1px solid var(--border); padding: 7px 8px; text-align: left; }
   th { color: var(--muted); font-weight: 600; }
@@ -644,11 +653,28 @@ function renderTask(t) {
 
   const feed = document.getElementById('feedArea');
   if (currentTab === 'chat') {
-    feed.innerHTML = t.messages.map(m => `
+    const msgsHtml = t.messages.map(m => `
       <div class="msg ${m.sender}">
         <div class="msg-meta"><b>${m.sender.toUpperCase()}</b><span>${m.created_at}</span></div>
         ${renderMd(m.content)}
       </div>`).join('');
+    const acts = t.live_activity || [];
+    const actHtml = acts.map(a => `
+      <div class="act-card ${a.agent}">
+        <div class="act-hdr">
+          <div style="display:flex;align-items:center;gap:7px;">
+            ${a.done ? '✅' : '<span class="pulse-dot"></span>'}
+            <b>${a.agent.toUpperCase()}</b>
+            <span class="mono" style="font-size:11px;">${escapeHtml(a.model)} (${escapeHtml(a.effort)})</span>
+            <span style="color:#7dd3fc;">${escapeHtml(a.phase)}</span>
+          </div>
+          <span class="mono" style="color:var(--muted);">⏱️ ${a.elapsed_sec}s</span>
+        </div>
+        <div class="act-steps">${(a.events || []).map(e => `<div><span style="color:var(--muted);">${e.ts}</span> ${escapeHtml(e.text)}</div>`).join('')}</div>
+        ${a.partial_text && !a.done ? `<div class="act-preview">${escapeHtml(a.partial_text)}</div>` : ''}
+      </div>`).join('');
+    feed.innerHTML = msgsHtml + actHtml;
+    if (acts.some(a => !a.done)) { feed.scrollTop = feed.scrollHeight; }
   } else if (currentTab === 'council') {
     const map = {};
     t.proposals.forEach(p => map[p.agent] = p);
@@ -1172,7 +1198,15 @@ document.getElementById('chatInput').addEventListener('keydown', e => {
 refreshStatus();
 refreshCliConfig();
 refreshTasks();
-setInterval(() => { refreshStatus(); if (activeTaskId) loadTaskDetail(activeTaskId); }, 2500);
+async function adaptivePoll() {
+  try {
+    await refreshStatus();
+    if (activeTaskId) await loadTaskDetail(activeTaskId);
+  } catch (e) {}
+  const busy = currentTask && ((currentTask.typing_agents && currentTask.typing_agents.length > 0) || (currentTask.live_activity && currentTask.live_activity.some(a => !a.done)));
+  setTimeout(adaptivePoll, busy ? 1200 : 3000);
+}
+setTimeout(adaptivePoll, 2000);
 </script>
 </body>
 </html>
