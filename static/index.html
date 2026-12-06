@@ -247,6 +247,9 @@
             <select id="sideEffortGpt" style="width:100%;padding:4px 5px;font-size:11.5px;" onchange="onSideEffortChange('gpt')" title="思考强度"></select>
           </div>
         </div>
+        <label title="仅在点击「批准进入实施(IMPLEMENTING)」且绑定工作区后自动放行；协商/审查阶段始终强制只读" style="display:flex;align-items:center;gap:5px;padding-top:6px;margin-top:2px;border-top:1px solid var(--border);color:#86efac;cursor:pointer;">
+          <input type="checkbox" id="chkAllowWrite" onchange="saveAutoToggles()" /> ✏️ 实施阶段允许改工作区代码
+        </label>
       </div>
     </div>
 
@@ -882,6 +885,8 @@ async function refreshCliConfig() {
     document.getElementById('chkAutoGemini').checked = !!ar.gemini;
     document.getElementById('chkAutoClaude').checked = !!ar.claude;
     document.getElementById('chkAutoGpt').checked = !!ar.gpt;
+    const wEl = document.getElementById('chkAllowWrite');
+    if (wEl) wEl.checked = d.config.allow_workspace_write !== false;
     const disc = d.discovered || {};
     document.getElementById('stCliGemini').textContent = disc.gemini?.available ? `(${disc.gemini.mode})` : '(仅MCP)';
     document.getElementById('stCliClaude').textContent = disc.claude?.available ? '(CLI就绪)' : '(未找到)';
@@ -899,6 +904,7 @@ async function refreshCliConfig() {
 }
 
 async function saveAutoToggles() {
+  const allowWrite = document.getElementById('chkAllowWrite') ? document.getElementById('chkAllowWrite').checked : true;
   await api('/api/cli-config', {
     method: 'POST',
     body: JSON.stringify({
@@ -906,10 +912,11 @@ async function saveAutoToggles() {
         gemini: document.getElementById('chkAutoGemini').checked,
         claude: document.getElementById('chkAutoClaude').checked,
         gpt: document.getElementById('chkAutoGpt').checked
-      }
+      },
+      allow_workspace_write: allowWrite
     })
   });
-  toast('已更新分 AI 自动回应开关');
+  toast(allowWrite ? '已更新设置（实施阶段允许写工作区）' : '已更新设置（全局强制只读）');
 }
 
 async function openCliModal() {

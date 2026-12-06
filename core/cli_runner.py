@@ -149,6 +149,7 @@ def load_cli_config() -> dict[str, Any]:
             "claude": bool((cli.get("auto_reply") or {}).get("claude", True)),
             "gpt": bool((cli.get("auto_reply") or {}).get("gpt", True)),
         },
+        "allow_workspace_write": bool(cli.get("allow_workspace_write", True)),
         "timeout_seconds": int(cli.get("timeout_seconds", 120)),
         "gemini_model": (cli.get("gemini_model") or "").strip(),
         "gemini_effort": (cli.get("gemini_effort") or "").strip(),
@@ -170,6 +171,8 @@ def save_cli_config(updates: dict[str, Any]) -> dict[str, Any]:
         for ag in ("gemini", "claude", "gpt"):
             if ag in updates["auto_reply"]:
                 ar[ag] = bool(updates["auto_reply"][ag])
+    if "allow_workspace_write" in updates:
+        cli["allow_workspace_write"] = bool(updates["allow_workspace_write"])
     for key in (
         "gemini_model", "gemini_effort",
         "claude_model", "claude_effort",
@@ -367,7 +370,7 @@ def _looks_like_quota_error(text: str) -> bool:
     return any(pat in low for pat in QUOTA_PATTERNS)
 
 
-def _build_group_prompt(detail: dict[str, Any], agent: str, latest_user_msg: str) -> str:
+def _build_group_prompt(detail: dict[str, Any], agent: str, latest_user_msg: str, can_write: bool = False) -> str:
     recent_msgs = detail.get("messages", [])[-12:]
     history_lines = []
     for m in recent_msgs:
@@ -381,8 +384,13 @@ def _build_group_prompt(detail: dict[str, Any], agent: str, latest_user_msg: str
             "请在简洁回答用户问题/给出方案要点后，在回复最末行附带一行标准角色投票标记：\n"
             "[VOTE: role=<commander|implementer|reviewer>, conf=<1-100>, cmd=<gemini|claude|gpt>, imp=<gemini|claude|gpt>, rev=<gemini|claude|gpt>]\n"
         )
+    elif can_write:
+        negotiating_hint = (
+            "\n【实施编码模式已授权】用户已批准进入 IMPLEMENTING 阶段，系统已为你放行当前工作区写入与测试权限。\n"
+            "若用户指令要求动手改代码、切分支或跑测试，请直接在工作区执行（优先配合 ai-manage MCP 的 acquire_file_locks/release_file_locks 防止冲突），完成后简洁汇报改动文件与验证结果。\n"
+        )
     else:
-        negotiating_hint = "\n【群聊模式约束】如非用户明确要求改代码，请不要调用终端命令或工具，直接用纯文字回复。\n"
+        negotiating_hint = "\n【只读群聊模式约束】当前处于只读阶段，请不要修改工作区文件，直接用纯文字回复。\n"
 
     return (
         f"你现在是 AI-Manage 多 AI 联合群聊中的成员 `{agent.upper()}`（同群成员还有 Gemini、Claude、GPT/Codex 和用户）。\n"
@@ -391,7 +399,7 @@ def _build_group_prompt(detail: dict[str, Any], agent: str, latest_user_msg: str
         f"原始需求：{detail['description']}\n"
         f"近期群聊记录：\n{history_text}\n\n"
         f"用户刚刚在群里说：{latest_user_msg}\n"
-        f"要求：用简体中文直接、简洁、专业地回应（控制在 300 字以内，除非用户明确要求长文）。"
+        f"要求：用简体中文直接、简洁、专业地回应（纯讨论控制在 300 字以内；实施编码汇报可按需简明列出改动与测试结果）。"
         f"{negotiating_hint}"
     )
 
@@ -414,6 +422,11 @@ def _call_claude_cli(
         cmd.extend(["--effort", effort])
     if readonly:
         cmd.extend(["--permission-mode", "plan"])
+    else:
+        cmd.extend([
+            "--permission-mode", "acceptEdits",
+            "--allowedTools", "Read,Edit,Write,Glob,Grep,Bash,mcp__ai-manage__*",
+        ])
 
     proc = subprocess.Popen(
         cmd,
@@ -480,7 +493,8 @@ def _call_claude_cli(
         return False, err or f"claude exited with code {proc.returncode}"
     if not out:
         return False, err or "claude 返回为空"
-    badge = f"> 🏷️ 实测运行：`{model or 'default'}` · 思考强度：`{effort or 'default'}`\n\n"
+    perm_tag = "🔒 只读" if readonly else "✏️ 工作区可写"
+    badge = f"> 🏷️ 实测运行：`{model or 'default'}` · 思考强度：`{effort or 'default'}` · 权限：`{perm_tag}`\n\n"
     return True, badge + out
 
 
@@ -504,6 +518,8 @@ def _call_codex_cli(
             cmd.extend(["-c", f'model_reasoning_effort="{effort}"'])
         if readonly:
             cmd.extend(["--sandbox", "read-only"])
+        else:
+            cmd.extend(["--sandbox", "workspace-write", "--approve-for-me"])
         cmd.append("-")
 
         proc = subprocess.Popen(
@@ -570,7 +586,8 @@ def _call_codex_cli(
         m_eff = re.search(r"(?im)^reasoning effort:\s*(.+)$", stderr_text)
         real_mod = m_mod.group(1).strip() if m_mod else (model or "default")
         real_eff = m_eff.group(1).strip() if m_eff else (effort or "default")
-        badge = f"> 🏷️ 实测运行：`{real_mod}` · 思考强度：`{real_eff}`\n\n"
+        perm_tag = "🔒 只读" if readonly else "✏️ 工作区可写"
+        badge = f"> 🏷️ 实测运行：`{real_mod}` · 思考强度：`{real_eff}` · 权限：`{perm_tag}`\n\n"
         return True, badge + reply
     finally:
         if tmp_out.is_file():
@@ -597,7 +614,11 @@ def _call_gemini_backend(
         is_agy = "agy" in Path(bin_path).name.lower()
         if is_agy:
             effort = cli_cfg.get("gemini_effort") or {"fast": "low", "standard": "medium", "deep": "high"}.get(model_tier, "low")
-            cmd = [bin_path, "-p", prompt, "--output-format", "stream-json", "--disable-slash-commands", "--effort", effort]
+            cmd = [bin_path, "-p", prompt, "--output-format", "stream-json", "--effort", effort]
+            if readonly:
+                cmd.append("--disable-slash-commands")
+            else:
+                cmd.extend(["--sandbox", "--dangerously-skip-permissions"])
             if cli_cfg.get("gemini_model"):
                 cmd.extend(["--model", cli_cfg["gemini_model"]])
         else:
@@ -671,7 +692,8 @@ def _call_gemini_backend(
         if proc.returncode == 0 and out:
             g_mod = cli_cfg.get("gemini_model") or "default"
             g_eff = cli_cfg.get("gemini_effort") or model_tier
-            badge = f"> 🏷️ 实测运行：`{g_mod}` · 思考强度：`{g_eff}`\n\n"
+            perm_tag = "🔒 只读" if readonly else "✏️ 工作区可写"
+            badge = f"> 🏷️ 实测运行：`{g_mod}` · 思考强度：`{g_eff}` · 权限：`{perm_tag}`\n\n"
             return True, badge + out
         return False, err or out or "agy/gemini CLI 返回为空"
 
@@ -705,15 +727,25 @@ def _run_single_agent(task_id: int, agent: str, latest_user_msg: str) -> None:
         proxy_url = net_guard.resolve_proxy_url()
         env = net_guard.apply_proxy_env(proxy_url)
         env["CODEX_HOME"] = str(resolve_codex_home())
-        cwd = detail["workspace_path"] if (detail["workspace_path"] and Path(detail["workspace_path"]).is_dir()) else str(db.get_agent_task_dir(agent, task_id))
-        readonly = detail["status"] in ("NEGOTIATING", "AWAITING_APPROVAL", "REVIEWING") or not detail["workspace_path"]
-        prompt = _build_group_prompt(detail, agent, latest_user_msg)
+        has_ws = bool(detail["workspace_path"] and Path(detail["workspace_path"]).is_dir())
+        cwd = detail["workspace_path"] if has_ws else str(db.get_agent_task_dir(agent, task_id))
+        can_write = (detail["status"] == "IMPLEMENTING") and has_ws and cli_cfg.get("allow_workspace_write", True)
+        readonly = not can_write
+        if can_write:
+            timeout = max(timeout, 300)
+        prompt = _build_group_prompt(detail, agent, latest_user_msg, can_write=can_write)
 
         _activity_start(
             task_id,
             agent,
             cli_cfg.get(f"{agent}_model", ""),
             cli_cfg.get(f"{agent}_effort", ""),
+        )
+        _activity_event(
+            task_id,
+            agent,
+            "perm",
+            "✏️ 已启用工作区可写模式（实施阶段）" if can_write else "🔒 当前为只读安全模式",
         )
 
         if agent == "claude":
