@@ -25,7 +25,7 @@
       "gpt": true
     },
     "allow_workspace_write": true,
-    "timeout_seconds": 120,
+    "timeout_seconds": 600,
     "gemini_model": "",
     "gemini_effort": "",
     "claude_model": "",

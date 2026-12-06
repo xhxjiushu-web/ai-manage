@@ -230,7 +230,7 @@ def load_cli_config() -> dict[str, Any]:
             "gpt": bool((cli.get("auto_reply") or {}).get("gpt", True)),
         },
         "allow_workspace_write": bool(cli.get("allow_workspace_write", True)),
-        "timeout_seconds": int(cli.get("timeout_seconds", 120)),
+        "timeout_seconds": int(cli.get("timeout_seconds", 600)),
         "gemini_model": (cli.get("gemini_model") or "").strip(),
         "gemini_effort": (cli.get("gemini_effort") or "").strip(),
         "claude_model": (cli.get("claude_model") or "").strip(),
@@ -262,7 +262,7 @@ def save_cli_config(updates: dict[str, Any]) -> dict[str, Any]:
         if key in updates and updates[key] is not None:
             cli[key] = str(updates[key]).strip()
     if "timeout_seconds" in updates:
-        cli["timeout_seconds"] = max(20, min(300, int(updates["timeout_seconds"])))
+        cli["timeout_seconds"] = max(60, min(900, int(updates["timeout_seconds"])))
     CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return load_cli_config()
 
@@ -468,6 +468,10 @@ def _build_group_prompt(detail: dict[str, Any], agent: str, latest_user_msg: str
         negotiating_hint = (
             "\n【实施编码模式已授权】用户已批准进入 IMPLEMENTING 阶段，系统已为你放行当前工作区写入与测试权限。\n"
             "若用户指令要求动手改代码、切分支或跑测试，请直接在工作区执行（优先配合 ai-manage MCP 的 acquire_file_locks/release_file_locks 防止冲突），完成后简洁汇报改动文件与验证结果。\n"
+        )
+    elif detail["status"] == "REVIEWING":
+        negotiating_hint = (
+            "\n【审查验收模式（只读）】当前处于 REVIEWING 阶段，请核查代码改动、检查回归风险并运行只读验证，不要修改业务源码；完成后给出明确验收结论。\n"
         )
     else:
         negotiating_hint = "\n【只读群聊模式约束】当前处于只读阶段，请不要修改工作区文件，直接用纯文字回复。\n"
@@ -846,7 +850,7 @@ def _run_single_agent(task_id: int, agent: str, latest_user_msg: str) -> None:
         cwd = detail["workspace_path"] if has_ws else str(db.get_agent_task_dir(agent, task_id))
         can_write = (detail["status"] == "IMPLEMENTING") and has_ws and cli_cfg.get("allow_workspace_write", True)
         readonly = not can_write
-        if can_write:
+        if can_write or detail["status"] in ("NEGOTIATING", "PLANNING", "IMPLEMENTING", "REVIEWING", "DIAGNOSIS", "TESTING"):
             timeout = max(timeout, 600)
         prompt = _build_group_prompt(detail, agent, latest_user_msg, can_write=can_write)
 
