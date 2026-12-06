@@ -84,9 +84,9 @@
   .file-preview { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; overflow-y: auto; font-size: 13px; }
   .gate-bar { padding: 9px 14px; background: #291c07; border-top: 1px solid #b45309; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; }
   .quota-bar { padding: 10px 14px; background: #3b0a0a; border-top: 1px solid #ef4444; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; }
-  .composer { padding: 9px 14px; border-top: 1px solid var(--border); background: var(--panel); display: flex; gap: 8px; }
+  .composer { padding: 10px 14px 12px; border-top: 1px solid var(--border); background: var(--panel); display: flex; gap: 8px; }
   textarea, input, select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 12.5px; font-family: inherit; }
-  .composer textarea { flex: 1; height: 40px; resize: none; }
+  .composer textarea { flex: 1; min-height: 86px; max-height: 220px; resize: vertical; line-height: 1.55; padding: 10px 12px; font-size: 14px; }
   .box { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 9px 10px; display: flex; flex-direction: column; gap: 7px; font-size: 12px; }
   .box h4 { margin: 0; font-size: 12.5px; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; }
   .mono { font-family: Consolas, monospace; font-size: 11.5px; color: #93c5fd; word-break: break-all; }
@@ -189,16 +189,22 @@
 
       <div id="typingBar" style="display:none;padding:6px 14px;background:#0c2340;border-top:1px solid #0284c7;font-size:12px;color:#7dd3fc;"></div>
 
-      <div class="composer" style="flex-direction:column;gap:6px;">
-        <div style="display:flex;gap:6px;align-items:center;font-size:11.5px;color:var(--muted);">
-          <span>快捷点名（不点名则已开启自动回复的 AI 全员回应）：</span>
-          <button class="sm" onclick="insertMention('@gemini ')">@gemini</button>
-          <button class="sm" onclick="insertMention('@claude ')">@claude</button>
-          <button class="sm" onclick="insertMention('@gpt ')">@gpt</button>
+      <div class="composer" style="flex-direction:column;gap:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-size:11.5px;color:var(--muted);">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <span>点名（不点名则全员回应）：</span>
+            <button class="sm" onclick="insertMention('@gemini ')">@gemini</button>
+            <button class="sm" onclick="insertMention('@claude ')">@claude</button>
+            <button class="sm" onclick="insertMention('@gpt ')">@gpt</button>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button id="btnStartDiscuss" class="sm primary" onclick="startCouncilDiscuss()" title="第1轮三家独立发言 -> 第2轮互相点评收敛 -> 结束后弹出审批门由你拍板">🗣️ 三方互相讨论收敛(2轮)</button>
+            <button id="btnStopDiscuss" class="sm danger" style="display:none;" onclick="stopCouncilDiscuss()">⏹️ 停止讨论</button>
+          </div>
         </div>
-        <div style="display:flex;gap:8px;">
-          <textarea id="chatInput" placeholder="像微信群聊一样直接发消息，Ctrl+Enter 发送..."></textarea>
-          <button class="primary" onclick="sendUserMsg()">发送</button>
+        <div style="display:flex;gap:10px;align-items:flex-end;">
+          <textarea id="chatInput" placeholder="像微信群聊一样输入你的问题、需求或讨论主题（支持多行，拖拽右下角可拉高，Ctrl+Enter 发送）..."></textarea>
+          <button class="primary" style="height:42px;padding:0 22px;font-size:14px;" onclick="sendUserMsg()">发送</button>
         </div>
       </div>
     </div>
@@ -589,9 +595,10 @@ function renderTask(t) {
     return `<span class="step-chip ${s.status}">${icon} ${escapeHtml(s.label)}${s.assignee ? `(${s.assignee})` : ''}</span>${i < t.stages.length - 1 ? '➔' : ''}`;
   }).join('') + ` <button class="sm" onclick="editStages()">✏️ 改阶段</button>`;
 
-  // Approval Gate
+  // Approval Gate: ONLY show after discussion completes (AWAITING_APPROVAL), never prematurely during NEGOTIATING
   const gateBar = document.getElementById('gateBar');
-  if (t.status === 'AWAITING_APPROVAL' || t.status === 'NEGOTIATING') {
+  const disc = t.discussion || {};
+  if (t.status === 'AWAITING_APPROVAL' && !disc.active) {
     gateBar.style.display = 'flex';
     if (t.commander) document.getElementById('selCmd').value = t.commander;
     if (t.implementer) document.getElementById('selImp').value = t.implementer;
@@ -610,10 +617,16 @@ function renderTask(t) {
   } else qBar.style.display = 'none';
   document.getElementById('netPauseBar').style.display = t.status === 'PAUSED_NETWORK' ? 'flex' : 'none';
 
-  // Live typing indicator
+  // Live typing & multi-round discussion indicator
   const typing = t.typing_agents || [];
   const tb = document.getElementById('typingBar');
-  if (typing.length) {
+  document.getElementById('btnStartDiscuss').style.display = disc.active ? 'none' : 'inline-block';
+  document.getElementById('btnStopDiscuss').style.display = disc.active ? 'inline-block' : 'none';
+  if (disc.active) {
+    tb.style.display = 'block';
+    const who = typing.length ? `（当前思考中：${typing.map(a => a.toUpperCase()).join('、')}）` : '';
+    tb.textContent = `🗣️ ${disc.phase || '三方互相讨论中...'}${who}`;
+  } else if (typing.length) {
     tb.style.display = 'block';
     tb.textContent = `⏳ 正在后台思考并回复：${typing.map(a => a.toUpperCase()).join('、')}（强制走代理，请稍候几秒...）`;
   } else {
@@ -937,6 +950,26 @@ async function approveCurrent() {
   });
   await refreshTasks();
   toast('已批准并解锁实施阶段！');
+}
+
+async function startCouncilDiscuss() {
+  if (!activeTaskId) return toast('请先选择一个任务');
+  const inp = document.getElementById('chatInput');
+  const topic = inp.value.trim();
+  const res = await api(`/api/tasks/${activeTaskId}/discuss`, {
+    method: 'POST',
+    body: JSON.stringify({ topic, rounds: 2 })
+  });
+  if (topic) inp.value = '';
+  if (res.task) renderTask(res.task);
+  toast(res.ok ? '已启动 2 轮三方互相讨论，完成后自动弹出审批门！' : (res.info?.message || '启动失败'));
+}
+
+async function stopCouncilDiscuss() {
+  if (!activeTaskId) return;
+  await api(`/api/tasks/${activeTaskId}/stop-discuss`, { method: 'POST', body: '{}' });
+  await loadTaskDetail(activeTaskId);
+  toast('已停止后续讨论轮次');
 }
 
 async function startCritique() {

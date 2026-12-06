@@ -191,6 +191,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 tid = int(m_task.group(1))
                 detail = db.get_task_detail(tid)
                 detail["typing_agents"] = cli_runner.get_typing_agents(tid)
+                detail["discussion"] = cli_runner.get_discussion_state(tid)
                 self._send_json(detail)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, 404)
@@ -296,6 +297,21 @@ class RequestHandler(BaseHTTPRequestHandler):
                             start_stage=body.get("start_stage", "IMPLEMENTING"),
                         )
                     )
+                    return
+                if action == "discuss":
+                    res = cli_runner.dispatch_council_discussion(
+                        tid,
+                        topic=body.get("topic", ""),
+                        rounds=int(body.get("rounds", 2)),
+                    )
+                    detail = db.get_task_detail(tid)
+                    detail["discussion"] = cli_runner.get_discussion_state(tid)
+                    detail["typing_agents"] = cli_runner.get_typing_agents(tid)
+                    self._send_json({"ok": res.get("started", False), "info": res, "task": detail})
+                    return
+                if action == "stop-discuss":
+                    stopped = cli_runner.stop_discussion(tid)
+                    self._send_json({"ok": stopped})
                     return
                 if action == "critique":
                     detail = db.start_critique_round(tid, focus_note=body.get("focus_note", ""))

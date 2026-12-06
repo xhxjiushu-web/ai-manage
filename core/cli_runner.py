@@ -30,6 +30,8 @@ CONFIG_PATH = ROOT_DIR / "config" / "config.json"
 
 _LOCK = threading.Lock()
 _ACTIVE_RUNS: dict[int, set[str]] = {}
+_DISCUSSION_STATE: dict[int, dict[str, Any]] = {}
+_DISCUSSION_CANCEL: dict[int, threading.Event] = {}
 
 QUOTA_PATTERNS = (
     "rate limit",
@@ -241,6 +243,23 @@ def get_available_models() -> dict[str, list[dict[str, Any]]]:
 def get_typing_agents(task_id: int) -> list[str]:
     with _LOCK:
         return sorted(_ACTIVE_RUNS.get(task_id, set()))
+
+
+def get_discussion_state(task_id: int) -> dict[str, Any]:
+    with _LOCK:
+        return dict(_DISCUSSION_STATE.get(task_id) or {"active": False})
+
+
+def stop_discussion(task_id: int) -> bool:
+    with _LOCK:
+        ev = _DISCUSSION_CANCEL.get(task_id)
+        if ev:
+            ev.set()
+            if task_id in _DISCUSSION_STATE:
+                _DISCUSSION_STATE[task_id]["active"] = False
+                _DISCUSSION_STATE[task_id]["phase"] = "用户已手动停止讨论"
+            return True
+    return False
 
 
 def parse_target_agents(user_text: str, cli_cfg: dict[str, Any]) -> list[str]:
@@ -531,3 +550,108 @@ def dispatch_group_reply(task_id: int, latest_user_msg: str, target_agents: list
             daemon=True,
         ).start()
     return launched
+
+
+def dispatch_council_discussion(task_id: int, topic: str = "", rounds: int = 2) -> dict[str, Any]:
+    """
+    Runs a bounded multi-round autonomous discussion among enabled AIs:
+    - Round 1: All enabled AIs independently state their analysis & proposal.
+    - Round 2: Each AI reads the OTHER AIs' Round-1 responses, critiques/responds by name,
+      converges on a consensus, and casts final role votes -> transitions to AWAITING_APPROVAL
+      so the Human Approval Gate appears ONLY after discussion completes.
+    """
+    rounds = max(1, min(3, int(rounds)))
+    cli_cfg = load_cli_config()
+    targets = [ag for ag in ("gemini", "claude", "gpt") if cli_cfg["auto_reply"].get(ag, True)]
+    if not targets:
+        return {"started": False, "message": "未开启任何 AI 的自动回应开关"}
+
+    cancel_ev = threading.Event()
+    with _LOCK:
+        if _DISCUSSION_STATE.get(task_id, {}).get("active"):
+            return {"started": False, "message": "该任务正在进行三方研讨，请等待当前轮次结束"}
+        _DISCUSSION_CANCEL[task_id] = cancel_ev
+        _DISCUSSION_STATE[task_id] = {
+            "active": True,
+            "round": 1,
+            "total_rounds": rounds,
+            "phase": "第 1 轮：三家独立发表观点与初步方案...",
+            "targets": targets,
+        }
+
+    def _orchestrate() -> None:
+        try:
+            detail = db.get_task_detail(task_id)
+            base_topic = (topic or "").strip() or f"{detail['title']}\n{detail['description']}"
+
+            # Ensure task is in NEGOTIATING while AIs discuss so Approval Gate stays hidden
+            with db.get_conn() as conn:
+                conn.execute("UPDATE tasks SET status = 'NEGOTIATING', updated_at = ? WHERE id = ?", (db.now_str(), task_id))
+                db.add_message(
+                    conn,
+                    task_id,
+                    "system",
+                    f"🗣️ **三方研讨启动（共 {rounds} 轮）**：第 1 轮独立发言 ➔ 第 2 轮互相点评收敛，讨论结束后自动交由你做最终决策。",
+                    "discussion",
+                )
+
+            # Round 1: Independent parallel viewpoints
+            r1_prompt = (
+                f"【三方研讨 · 第 1/{rounds} 轮（独立发言）】\n"
+                f"议题：{base_topic}\n"
+                f"请先独立给出你的核心观点、推荐方案与风险点（简洁控制在 250 字内，暂不改代码）。"
+            )
+            r1_threads = []
+            with _LOCK:
+                _ACTIVE_RUNS.setdefault(task_id, set()).update(targets)
+            for ag in targets:
+                th = threading.Thread(target=_run_single_agent, args=(task_id, ag, r1_prompt), daemon=True)
+                th.start()
+                r1_threads.append(th)
+            for th in r1_threads:
+                th.join()
+
+            if cancel_ev.is_set():
+                return
+
+            # Round 2..N: Mutual cross-critique & consensus convergence
+            for rd in range(2, rounds + 1):
+                if cancel_ev.is_set():
+                    return
+                with _LOCK:
+                    _DISCUSSION_STATE[task_id]["round"] = rd
+                    _DISCUSSION_STATE[task_id]["phase"] = f"第 {rd}/{rounds} 轮：三家互相阅读对方观点并点评收敛..."
+                db.post_message(
+                    task_id,
+                    "system",
+                    f"🔄 **进入第 {rd}/{rounds} 轮互相交流**：三家 AI 正在互相阅读彼此观点、点名回应分歧并收敛最终分工方案...",
+                )
+                r2_prompt = (
+                    f"【三方研讨 · 第 {rd}/{rounds} 轮（互相交流与收敛）】\n"
+                    f"请仔细阅读上方聊天记录中另外两位 AI 成员刚才的发言：\n"
+                    f"1. 明确点名回应另外两家的观点（赞同哪里、质疑或补充哪里）；\n"
+                    f"2. 提出收敛后的最终建议；\n"
+                    f"3. 务必在末尾附带最终角色投票标记 [VOTE: role=..., conf=..., cmd=..., imp=..., rev=...] 供用户做最终拍板！"
+                )
+                r2_threads = []
+                with _LOCK:
+                    _ACTIVE_RUNS.setdefault(task_id, set()).update(targets)
+                for ag in targets:
+                    th = threading.Thread(target=_run_single_agent, args=(task_id, ag, r2_prompt), daemon=True)
+                    th.start()
+                    r2_threads.append(th)
+                for th in r2_threads:
+                    th.join()
+
+            if not cancel_ev.is_set():
+                # Discussion complete -> finalize recommended roles and open Human Approval Gate!
+                cur = db.get_task_detail(task_id)
+                if cur["status"] == "NEGOTIATING":
+                    db.finalize_roles(task_id)
+        finally:
+            with _LOCK:
+                _DISCUSSION_STATE[task_id] = {"active": False}
+                _DISCUSSION_CANCEL.pop(task_id, None)
+
+    threading.Thread(target=_orchestrate, name=f"discuss-t{task_id}", daemon=True).start()
+    return {"started": True, "rounds": rounds, "targets": targets}
