@@ -7,8 +7,8 @@
     "manual_proxy_url": "http://127.0.0.1:10808",
     "probe_url": "https://www.google.com/generate_204",
     "check_interval_seconds": 10,
-    "probe_timeout_seconds": 4,
-    "max_consecutive_failures": 2
+    "probe_timeout_seconds": 8,
+    "max_consecutive_failures": 3
   },
   "quota_monitor": {
     "stale_heartbeat_minutes": 10,

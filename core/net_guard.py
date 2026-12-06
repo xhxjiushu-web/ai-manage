@@ -32,6 +32,10 @@ LOG_PATH = ROOT_DIR / "data" / "net_guard.log"
 def load_config() -> dict:
     if CONFIG_PATH.is_file():
         return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    example = ROOT_DIR / "config" / "config.example.json"
+    if example.is_file():
+        CONFIG_PATH.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
+        return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     return {}
 
 

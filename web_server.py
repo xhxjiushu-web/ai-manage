@@ -10,10 +10,13 @@ AI-Manage Local Web Command Center v2.0 (web_server.py)
 
 from __future__ import annotations
 
+import ctypes
 import datetime as dt
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import urllib.parse
@@ -373,6 +376,45 @@ class RequestHandler(BaseHTTPRequestHandler):
         os._exit(0)
 
 
+def show_windows_alert(title: str, message: str) -> None:
+    try:
+        # MB_OK | MB_ICONWARNING | MB_TOPMOST
+        ctypes.windll.user32.MessageBoxW(0, message, title, 0x00000030 | 0x00040000)
+    except Exception:
+        pass
+
+
+def launch_desktop_app_window(url: str) -> subprocess.Popen | None:
+    """Launches a standalone frameless desktop app window via Edge/Chrome --app mode."""
+    candidates = [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ]
+    browser_exe = next((p for p in candidates if Path(p).is_file()), None)
+    if not browser_exe:
+        browser_exe = shutil.which("msedge") or shutil.which("chrome")
+    if browser_exe:
+        profile_dir = ROOT_DIR / "data" / "app_window_profile"
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            return subprocess.Popen(
+                [
+                    browser_exe,
+                    f"--app={url}",
+                    "--window-size=1440,900",
+                    f"--user-data-dir={profile_dir}",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
+    webbrowser.open(url)
+    return None
+
+
 def main() -> None:
     db.init_db()
     cfg = net_guard.load_config()
@@ -383,10 +425,19 @@ def main() -> None:
     no_browser = "--no-browser" in sys.argv
 
     server_ref: list[CommandCenterServer] = []
+    app_proc_ref: list[subprocess.Popen | None] = [None]
 
     def on_network_trip(reason: str) -> None:
         frozen = db.freeze_all_on_network_loss(reason)
-        print(f"\n[熔断退出] {reason} | 已安全冻结 {frozen} 个进行中任务并释放文件锁，后台服务即将退出。")
+        msg = f"{reason}\n\n已安全冻结 {frozen} 个进行中任务并释放文件锁，AI-Manage 后台与桌面窗口即将自动退出。"
+        print(f"\n[熔断退出] {msg}")
+        if app_proc_ref[0] is not None:
+            try:
+                app_proc_ref[0].terminate()
+            except Exception:
+                pass
+        if not no_browser:
+            show_windows_alert("AI-Manage 代理/断网安全熔断", msg)
         if server_ref:
             try:
                 server_ref[0].shutdown()
@@ -399,12 +450,17 @@ def main() -> None:
         ok, msg = watchdog.check_once()
         if not ok:
             net_guard.write_log(f"STARTUP BLOCKED: {msg}")
+            alert_text = (
+                f"启动中止：未检测到可用代理或外网不可达！\n\n"
+                f"当前检测代理：{watchdog.proxy_url or '(未配置)'}\n"
+                f"原因：{msg}\n\n"
+                f"为防止裸连触发风控，中枢已拒绝启动。请先开启代理后再重新打开。"
+            )
             print("=" * 62)
-            print("  [安全拦截] 启动中止：未检测到可用代理或外网不可达！")
-            print(f"  当前检测代理: {watchdog.proxy_url or '(未配置)'}")
-            print(f"  原因: {msg}")
-            print("  为防止裸连触发风控，中枢已拒绝启动。请先开启代理后重试。")
+            print(alert_text)
             print("=" * 62)
+            if not no_browser:
+                show_windows_alert("AI-Manage 启动安全拦截", alert_text)
             sys.exit(2)
         watchdog.start()
     else:
@@ -420,13 +476,15 @@ def main() -> None:
     server_ref.append(srv)
     url = f"http://{host}:{port}"
     print("=" * 62)
-    print(f"  AI-Manage v2.0 联合指挥部已启动: {url}")
+    print(f"  AI-Manage v2.1 独立桌面指挥部已启动: {url}")
     print(f"  代理守卫: {watchdog.proxy_url} ({watchdog.last_status['message']})")
-    print("  安全特性: 仅监听本机 127.0.0.1 | 断网/断代理自动停任务并退出后台")
+    print("  安全特性: 仅监听本机 127.0.0.1 | 断网/断代理弹窗告警并自动退出")
     print("=" * 62)
 
     if not no_browser:
-        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+        def _open() -> None:
+            app_proc_ref[0] = launch_desktop_app_window(url)
+        threading.Timer(0.6, _open).start()
 
     try:
         srv.serve_forever()
