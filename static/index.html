@@ -94,6 +94,9 @@
   .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px; text-align: center; }
   .kpi .num { font-size: 20px; font-weight: 700; color: var(--accent); }
   .kpi .lbl { font-size: 11px; color: var(--muted); margin-top: 3px; }
+  .bar-bg { height: 8px; background: #0f172a; border-radius: 999px; overflow: hidden; border: 1px solid var(--border); margin-top: 4px; }
+  .bar-fill { height: 100%; border-radius: 999px; transition: width .3s; }
+  .bar-ok { background: #22c55e; } .bar-warn { background: #f59e0b; } .bar-bad { background: #ef4444; }
   table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   th, td { border-bottom: 1px solid var(--border); padding: 7px 8px; text-align: left; }
   th { color: var(--muted); font-weight: 600; }
@@ -106,9 +109,9 @@
 <body>
 <header>
   <div class="brand">
-    <span>⚡ AI-Manage v2.0</span>
+    <span>⚡ AI-Manage v2.2</span>
     <span id="proxyPill" class="pill">检测代理中...</span>
-    <span id="tokenPill" class="pill" title="本地 Antigravity 近5小时日志输出估算">5h本地: -</span>
+    <span id="tokenPill" class="pill" style="cursor:pointer;" onclick="openAnalytics()" title="点击查看三家实时 Token 消耗与预算进度条">额度监控加载中...</span>
     <span id="stalePill" class="pill warn" style="display:none;"></span>
   </div>
   <div class="hdr-actions">
@@ -333,8 +336,8 @@
 
 <!-- Analytics Modal -->
 <div id="analyticsModal" class="modal-bg">
-  <div class="modal">
-    <h3 style="margin:0;">📊 多 AI 协同统计仪表盘</h3>
+  <div class="modal" style="width:820px;">
+    <h3 style="margin:0;">📊 三家实时 Token 消耗、剩余预算估算与协同统计</h3>
     <div id="analyticsBody" style="display:flex;flex-direction:column;gap:12px;">加载中...</div>
     <div style="display:flex;justify-content:flex-end;">
       <button class="primary" onclick="closeModal('analyticsModal')">关闭</button>
@@ -493,8 +496,14 @@ async function refreshStatus() {
     const pill = document.getElementById('proxyPill');
     pill.className = st.proxy.ok ? 'pill ok' : 'pill bad';
     pill.textContent = st.proxy.ok ? `🟢 代理正常 ${st.proxy.proxy_url || ''}` : `🔴 代理异常 (${st.proxy.message})`;
-    const est = st.gemini_5h_estimate || {};
-    document.getElementById('tokenPill').textContent = `5h本地输出: ${(est.output_tokens || 0).toLocaleString()} tok`;
+    const ts = st.token_summary;
+    if (ts) {
+      const fmt = (ag, icon) => `${icon} ${Math.round(ts[ag]?.rem_5h ?? 100)}%`;
+      document.getElementById('tokenPill').textContent = `5h余量估算: ${fmt('gemini','🔵G')} · ${fmt('claude','🟠C')} · ${fmt('gpt','🟢P')}`;
+    } else {
+      const est = st.gemini_5h_estimate || {};
+      document.getElementById('tokenPill').textContent = `5h本地输出: ${(est.output_tokens || 0).toLocaleString()} tok`;
+    }
     const sp = document.getElementById('stalePill');
     if (st.stale_warnings && st.stale_warnings.length) {
       const w = st.stale_warnings[0];
@@ -1020,20 +1029,69 @@ async function exportTaskMd() {
 async function openAnalytics() {
   openModal('analyticsModal');
   const d = await api('/api/analytics');
+  const tu = d.token_usage || { providers: {} };
+  const barCls = p => p >= 40 ? 'bar-ok' : (p >= 15 ? 'bar-warn' : 'bar-bad');
+  const provCards = ['gemini', 'claude', 'gpt'].map(ag => {
+    const p = (tu.providers || {})[ag] || { windows: {'5h':{output:0}, today:{output:0}, '7d':{output:0}}, budget: {'5h_output':100000,'7d_output':500000}, remaining_pct_5h: 100, remaining_pct_7d: 100 };
+    const w = p.windows;
+    return `<div class="council-col ${ag}" style="gap:6px;font-size:12px;">
+      <div style="display:flex;justify-content:space-between;"><b>${ag.toUpperCase()}</b><span style="color:var(--muted);">今日 ${(w.today.output||0).toLocaleString()} tok</span></div>
+      <div>5h 输出: <b>${(w['5h'].output||0).toLocaleString()}</b> · 估算余量 <b>${p.remaining_pct_5h}%</b>
+        <div class="bar-bg"><div class="bar-fill ${barCls(p.remaining_pct_5h)}" style="width:${p.remaining_pct_5h}%"></div></div>
+      </div>
+      <div>7天输出: <b>${(w['7d'].output||0).toLocaleString()}</b> · 估算余量 <b>${p.remaining_pct_7d}%</b>
+        <div class="bar-bg"><div class="bar-fill ${barCls(p.remaining_pct_7d)}" style="width:${p.remaining_pct_7d}%"></div></div>
+      </div>
+      <div style="display:flex;gap:4px;align-items:center;margin-top:4px;font-size:11px;color:var(--muted);">
+        5h预算 <input id="bud5_${ag}" type="number" value="${p.budget['5h_output']}" style="width:74px;padding:3px 5px;font-size:11px;" />
+        周预算 <input id="bud7_${ag}" type="number" value="${p.budget['7d_output']}" style="width:82px;padding:3px 5px;font-size:11px;" />
+      </div>
+    </div>`;
+  }).join('');
+
+  const modelRows = [];
+  ['gemini', 'claude', 'gpt'].forEach(ag => {
+    const mods = ((tu.providers || {})[ag] || {}).models || {};
+    Object.entries(mods).forEach(([m, st]) => {
+      modelRows.push(`<tr><td><b>${ag.toUpperCase()}</b></td><td class="mono">${escapeHtml(m)}</td><td>${st.calls}</td><td>${(st.input||0).toLocaleString()}</td><td>${(st.cache||0).toLocaleString()}</td><td><b>${(st.output||0).toLocaleString()}</b></td></tr>`);
+    });
+  });
+
   document.getElementById('analyticsBody').innerHTML = `
-    <div class="kpi-grid">
-      <div class="kpi"><div class="num">${d.total_tasks}</div><div class="lbl">总任务数</div></div>
-      <div class="kpi"><div class="num">${d.done_tasks}</div><div class="lbl">已完成</div></div>
-      <div class="kpi"><div class="num">${d.review_pass_rate}%</div><div class="lbl">审查通过率</div></div>
-      <div class="kpi"><div class="num">${((d.gemini_5h_estimate?.output_tokens || 0) / 1000).toFixed(1)}k</div><div class="lbl">5h本地输出</div></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--muted);">
+      <span>基于三家本地原生日志精确统计（0风险，不抓包）；调整下方预算上限可校准剩余 %</span>
+      <button class="sm primary" onclick="saveTokenBudgets()">💾 保存预算校准</button>
     </div>
+    <div class="council-grid">${provCards}</div>
+    <h4 style="margin:6px 0 0;">近 7 天按具体模型 Token 消耗明细</h4>
+    <div style="max-height:200px;overflow-y:auto;">
+      <table>
+        <thead><tr><th>平台</th><th>模型</th><th>次数</th><th>输入</th><th>缓存命中</th><th>输出</th></tr></thead>
+        <tbody>${modelRows.join('') || '<tr><td colspan="6" style="color:var(--muted)">暂无近 7 天记录</td></tr>'}</tbody>
+      </table>
+    </div>
+    <h4 style="margin:6px 0 0;">任务协同统计（总任务 ${d.total_tasks} · 已完成 ${d.done_tasks} · 审查通过率 ${d.review_pass_rate}%）</h4>
     <table>
-      <thead><tr><th>AI 模型</th><th>👑 指挥</th><th>🛠️ 实施</th><th>🔍 审查</th><th>参与提案</th><th>平均信心</th><th>交付次数</th></tr></thead>
+      <thead><tr><th>AI 模型</th><th>👑 指挥</th><th>🛠️ 实施</th><th>🔍 审查</th><th>提案</th><th>交付</th></tr></thead>
       <tbody>${['gemini', 'claude', 'gpt'].map(ag => {
         const s = d.agents[ag] || {};
-        return `<tr><td><b>${ag.toUpperCase()}</b></td><td>${s.commander||0}</td><td>${s.implementer||0}</td><td>${s.reviewer||0}</td><td>${s.proposals||0}</td><td>${s.avg_confidence||0}</td><td>${s.handoffs||0}</td></tr>`;
+        return `<tr><td><b>${ag.toUpperCase()}</b></td><td>${s.commander||0}</td><td>${s.implementer||0}</td><td>${s.reviewer||0}</td><td>${s.proposals||0}</td><td>${s.handoffs||0}</td></tr>`;
       }).join('')}</tbody>
     </table>`;
+}
+
+async function saveTokenBudgets() {
+  const body = {};
+  ['gemini', 'claude', 'gpt'].forEach(ag => {
+    body[ag] = {
+      '5h_output': parseInt(document.getElementById('bud5_' + ag).value, 10) || 100000,
+      '7d_output': parseInt(document.getElementById('bud7_' + ag).value, 10) || 500000
+    };
+  });
+  await api('/api/token-budgets', { method: 'POST', body: JSON.stringify(body) });
+  await refreshStatus();
+  await openAnalytics();
+  toast('已保存三家预算校准并重算进度条！');
 }
 
 async function openDiagnostics() {

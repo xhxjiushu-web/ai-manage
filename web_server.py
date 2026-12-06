@@ -30,7 +30,7 @@ ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from core import cli_runner, db, diagnostics, git_ops, net_guard
+from core import cli_runner, db, diagnostics, git_ops, net_guard, token_monitor
 
 STATIC_INDEX = ROOT_DIR / "static" / "index.html"
 MCP_SNIPPET_FILE = ROOT_DIR / "config" / "mcp_snippets.json"
@@ -135,23 +135,36 @@ class RequestHandler(BaseHTTPRequestHandler):
             tasks = db.list_tasks(include_archived=False)
             stale_min = int(self.server.cfg.get("quota_monitor", {}).get("stale_heartbeat_minutes", 10))
             snippet = MCP_SNIPPET_FILE.read_text(encoding="utf-8") if MCP_SNIPPET_FILE.is_file() else "{}"
+            usage = token_monitor.collect_all_token_usage()
             self._send_json(
                 {
-                    "version": "2.0.0",
+                    "version": "2.2.0",
                     "proxy": self.server.watchdog.last_status,
                     "locks_count": len(db.list_all_locks()),
                     "tasks_count": len(tasks),
                     "stale_warnings": compute_stale_warnings(tasks, stale_min),
                     "gemini_5h_estimate": estimate_gemini_5h_tokens(),
+                    "token_summary": {
+                        ag: {
+                            "out_5h": usage["providers"][ag]["windows"]["5h"]["output"],
+                            "rem_5h": usage["providers"][ag]["remaining_pct_5h"],
+                            "rem_7d": usage["providers"][ag]["remaining_pct_7d"],
+                        }
+                        for ag in ("gemini", "claude", "gpt")
+                    },
                     "mcp_snippet": snippet,
                     "root_dir": str(ROOT_DIR),
                 }
             )
             return
 
+        if path == "/api/token-usage":
+            self._send_json(token_monitor.collect_all_token_usage())
+            return
+
         if path == "/api/analytics":
             data = db.get_analytics()
-            data["gemini_5h_estimate"] = estimate_gemini_5h_tokens()
+            data["token_usage"] = token_monitor.collect_all_token_usage()
             self._send_json(data)
             return
 
@@ -211,6 +224,11 @@ class RequestHandler(BaseHTTPRequestHandler):
         path = parsed.path
         try:
             body = self._read_json()
+
+            if path == "/api/token-budgets":
+                token_monitor.save_budgets(body)
+                self._send_json(token_monitor.collect_all_token_usage())
+                return
 
             if path == "/api/cli-config":
                 updated = cli_runner.save_cli_config(body)
