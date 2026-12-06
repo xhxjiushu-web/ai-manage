@@ -5,11 +5,15 @@ data/
 *.db-wal
 *.log
 
+# Local runtime config (may hold personal API keys or local overrides)
+config/config.json
+
 # Per-AI temporary task folders & final outputs (keep directory structure clean in Git)
 claude/task_*
 gemini/task_*
 gpt/task_*
 result/task_*
+result/exports/
 
 # Python cache
 __pycache__/

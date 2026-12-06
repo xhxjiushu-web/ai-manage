@@ -20,8 +20,8 @@
   },
   "cli": {
     "auto_reply": {
-      "gemini": false,
-      "claude": false,
+      "gemini": true,
+      "claude": true,
       "gpt": true
     },
     "timeout_seconds": 120,
