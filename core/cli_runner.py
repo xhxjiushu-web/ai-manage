@@ -292,10 +292,12 @@ def _build_group_prompt(detail: dict[str, Any], agent: str, latest_user_msg: str
     negotiating_hint = ""
     if detail["status"] == "NEGOTIATING":
         negotiating_hint = (
-            "\n当前任务处于【三方自协商阶段】，严禁修改任何文件！\n"
+            "\n当前任务处于【三方纯文字自协商阶段】：严禁调用任何终端命令(run_command)、严禁读写或扫描本地文件，请直接用纯文字作答！\n"
             "请在简洁回答用户问题/给出方案要点后，在回复最末行附带一行标准角色投票标记：\n"
             "[VOTE: role=<commander|implementer|reviewer>, conf=<1-100>, cmd=<gemini|claude|gpt>, imp=<gemini|claude|gpt>, rev=<gemini|claude|gpt>]\n"
         )
+    else:
+        negotiating_hint = "\n【群聊模式约束】如非用户明确要求改代码，请不要调用终端命令或工具，直接用纯文字回复。\n"
 
     return (
         f"你现在是 AI-Manage 多 AI 联合群聊中的成员 `{agent.upper()}`（同群成员还有 Gemini、Claude、GPT/Codex 和用户）。\n"
@@ -400,8 +402,6 @@ def _call_gemini_backend(
             cmd = [bin_path, "-p", prompt, "--output-format", "text", "--disable-slash-commands", "--effort", effort]
             if cli_cfg.get("gemini_model"):
                 cmd.extend(["--model", cli_cfg["gemini_model"]])
-            if readonly:
-                cmd.extend(["--mode", "plan"])
         else:
             cmd = [bin_path, "-p", prompt]
         res = subprocess.run(
