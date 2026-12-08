@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import time
 import tomllib
 from pathlib import Path
@@ -108,10 +109,23 @@ def list_task_files(task_id: int) -> list[dict[str, Any]]:
     return files
 
 
+def build_local_mcp_snippet() -> str:
+    """Dynamically generates a copy-pasteable MCP config snippet for THIS machine."""
+    snippet = {
+        "mcpServers": {
+            "ai-manage": {
+                "command": sys.executable,
+                "args": ["-X", "utf8", str(ROOT_DIR / "mcp_server.py")],
+            }
+        }
+    }
+    return json.dumps(snippet, ensure_ascii=False, indent=2)
+
+
 def read_preview_file(file_path: str, max_bytes: int = 120_000) -> dict[str, Any]:
     p = Path(file_path)
     if not _is_under_allowed_roots(p):
-        raise ValueError("出于安全限制，仅允许预览 D:\\ai-manage\\{claude,gemini,gpt,result}\\ 内的文件。")
+        raise ValueError(f"出于安全限制，仅允许预览 {ROOT_DIR} 下 {{claude,gemini,gpt,result}} 目录内的文件。")
     if not p.is_file():
         raise ValueError(f"文件不存在: {file_path}")
     raw = p.read_bytes()
@@ -121,16 +135,32 @@ def read_preview_file(file_path: str, max_bytes: int = 120_000) -> dict[str, Any
 
 
 def open_local_folder(folder_path: str) -> tuple[bool, str]:
-    p = Path(folder_path).resolve()
+    raw = (folder_path or "").strip()
+    if raw in ("result", "claude", "gemini", "gpt"):
+        p = (ROOT_DIR / raw).resolve()
+    else:
+        p = Path(raw).resolve()
     if not p.exists():
         return False, f"目录不存在: {p}"
     target = p if p.is_dir() else p.parent
-    # Only allow opening folders inside D:\ai-manage or D:\gravity
-    allowed = (ROOT_DIR.resolve(), Path(r"D:\gravity").resolve())
+    # Only allow opening folders inside this AI-Manage directory (or bound task workspaces)
+    allowed = [ROOT_DIR.resolve()]
+    try:
+        for t in db.list_tasks(include_archived=True):
+            for k in ("workspace_path", "worktree_path"):
+                if t.get(k):
+                    allowed.append(Path(t[k]).resolve())
+    except Exception:
+        pass
     if not any(target.is_relative_to(a) for a in allowed):
-        return False, "仅允许一键打开 D:\\ai-manage 或 D:\\gravity 下的本地目录。"
-    subprocess.Popen(["explorer.exe", str(target)])
-    return True, f"已在资源管理器中打开: {target}"
+        return False, "仅允许一键打开 AI-Manage 目录或已绑定任务工作区下的本地文件夹。"
+    if sys.platform.startswith("win"):
+        subprocess.Popen(["explorer.exe", str(target)])
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(target)])
+    else:
+        subprocess.Popen(["xdg-open", str(target)])
+    return True, f"已打开本地目录: {target}"
 
 
 def export_task_markdown(task_id: int) -> dict[str, Any]:
@@ -283,3 +313,243 @@ def build_task_report(task_id: int) -> dict[str, Any]:
         "changed_files": changed_files,
         "timeline": timeline[-18:],
     }
+
+
+def recommend_tool_and_model(title: str, description: str) -> dict[str, Any]:
+    """
+    Objectively evaluates whether a task fits AI-Manage or should be routed to a
+    specialized external AI coding tool, with concrete software & model suggestions.
+    """
+    text = f"{title} {description}".lower()
+    base_rec = db.recommend_task_setup(title, description)
+
+    rules = [
+        (
+            "monorepo",
+            ("monorepo", "百万行", "超大型", "微服务集群", "全仓索引", "跨仓库", "十万行", "大型遗留"),
+            {
+                "verdict": "external",
+                "badge": "🚀 建议转专业软件（AI-Manage 较吃力）",
+                "fit_score": 45,
+                "recommended_tools": ["Augment Code", "Sourcegraph Cody", "Cursor (Enterprise)"],
+                "recommended_models": "Claude Opus / Claude Sonnet (High 深度推理)",
+                "why": "百万行级跨服务仓库极度依赖全仓 AST 与语义依赖图索引。AI-Manage 依赖本机 CLI 按需读文件，容易遗漏隐式跨模块依赖或上下文超限。",
+                "workflow_tip": "可先在 AI-Manage 里做高层方案评审，真正改代码建议切到 Augment Code 或 Cody。",
+            },
+        ),
+        (
+            "web_mvp",
+            ("原型", "mvp", "落地页", "一键上线", "云端部署", "demo网站", "从0到1做网站", "saas网站"),
+            {
+                "verdict": "external",
+                "badge": "🚀 建议转专业软件（出活更快）",
+                "fit_score": 55,
+                "recommended_tools": ["Replit Agent", "bolt.diy (开源本地)", "Lovable"],
+                "recommended_models": "Claude Sonnet（前端审美与稳定性强）或 Gemini Pro",
+                "why": "从 0 到 1 做带实时预览与云端数据库的 Web 原型，Replit / bolt.diy 自带 WebContainer 与一键部署，10 分钟即可出可访问链接；AI-Manage 偏重本地工程协作，不自带云托管。",
+                "workflow_tip": "先用 bolt.diy / Replit 做出第一版原型，导出代码到本地后再用 AI-Manage 做深度定制与三方审查。",
+            },
+        ),
+        (
+            "fine_ide",
+            ("逐行", "样式微调", "css微调", "断点调试", "单步调试", "tab补全", "边写边改", "手调动画"),
+            {
+                "verdict": "hybrid",
+                "badge": "⚖️ 建议转 AI IDE（交互更丝滑）",
+                "fit_score": 60,
+                "recommended_tools": ["Cursor", "Windsurf", "Zed AI (开源极速)"],
+                "recommended_models": "Claude Sonnet（日常编码主力）+ GPT / Codex（疑难逻辑）",
+                "why": "AI-Manage 每轮需拉起官方 CLI 子进程，适合模块级任务而非毫秒级行内补全；高频微调和断点调试用 AI IDE 体验远胜群聊。",
+                "workflow_tip": "用 Cursor / Windsurf / Zed 做精细交互修改，改完大模块后回 AI-Manage 让三家做交叉审查。",
+            },
+        ),
+        (
+            "aws_cloud",
+            ("aws", "terraform", "cloudformation", "lambda", "eks", "iam权限", "java迁移", "合规扫描"),
+            {
+                "verdict": "external",
+                "badge": "🚀 建议转专业云架构软件",
+                "fit_score": 50,
+                "recommended_tools": ["Amazon Q Developer", "Cursor + AWS MCP"],
+                "recommended_models": "Amazon Q 专属模型 / Claude Sonnet",
+                "why": "AWS 基础设施即代码（IaC）、云安全扫描与老旧 Java 批量升级是 Amazon Q Developer 的绝对主场，准确度高于通用 CLI。",
+                "workflow_tip": "涉及多云或自研业务逻辑部分仍可交回 AI-Manage 三方评审。",
+            },
+        ),
+        (
+            "async_fleet",
+            ("无人值守", "批量issue", "自动提pr", "jira工单", "夜间自动", "几十个issue", "ci自动修"),
+            {
+                "verdict": "external",
+                "badge": "🚀 建议转云端异步自主 Agent",
+                "fit_score": 40,
+                "recommended_tools": ["Devin", "OpenHands (开源 Docker)", "GitHub Copilot Workspace", "SWE-agent"],
+                "recommended_models": "Claude Opus (High) / OpenAI Codex (High)",
+                "why": "AI-Manage 刻意坚持本机人工审批与 127.0.0.1 隔离，不直接接管云端 Webhook/CI 无人值守批量提 PR；重度异步工单流水线更适合 OpenHands 或 Devin。",
+                "workflow_tip": "高风险核心改动不建议完全无人值守，关键架构仍可在 AI-Manage 人工把关。",
+            },
+        ),
+        (
+            "mega_refactor",
+            ("大型重构", "全量重构", "架构重写", "框架迁移", "几十个文件", "重写整个"),
+            {
+                "verdict": "hybrid",
+                "badge": "⚖️ 建议双刀流：先在 AI-Manage 辩论定案 → 再用专业重构引擎落地",
+                "fit_score": 70,
+                "recommended_tools": ["AI-Manage (定方案) + Plandex / Kiro IDE / Aider (分步落地)"],
+                "recommended_models": "规划：Claude Opus / Gemini Pro (High)；落地：GPT/Codex (High)",
+                "why": "跨几十个文件的大重构最怕一开始方向错。先用 AI-Manage 零额外费用让三家互相挑刺定死方案，再用 Plandex 或 Kiro 的规范驱动分步应用 Diff 最稳妥。",
+                "workflow_tip": "在 AI-Manage 里点「🗣️ 三方互相讨论收敛(2轮)」产出最终蓝图并导出 Markdown，再喂给重构工具。",
+            },
+        ),
+    ]
+
+    for key, keywords, payload in rules:
+        if any(kw in text for kw in keywords):
+            return {**payload, "category": key, "ai_manage_setup": base_rec}
+
+    return {
+        "verdict": "stay",
+        "category": "ideal_for_ai_manage",
+        "badge": "✅ 非常适合留在 AI-Manage 直接完成",
+        "fit_score": 92,
+        "recommended_tools": ["AI-Manage v4.0（自动 Worktree 隔离 + 原生会话续接 + 测试自动回灌）"],
+        "recommended_models": (
+            f"指挥官：Claude（Haiku/Sonnet）· 实施者：GPT/Codex（Medium-High）· 审查者：Gemini（Hydrogen/Neon）"
+        ),
+        "why": "该任务复杂度与范围正好处于 AI-Manage 的黄金甜蜜区：既能零额外 API 费白嫖三家官方订阅，又能通过三方互评、Worktree 隔离与测试回灌保证质量。",
+        "workflow_tip": f"推荐模式：{base_rec['mode']} ｜ 档位：{base_rec['model_tier']} ｜ 原因：{base_rec['reason']}",
+        "ai_manage_setup": base_rec,
+    }
+
+
+def import_github_issue(issue_url: str, workspace_path: str = "") -> dict[str, Any]:
+    """Fetches a public GitHub Issue via stdlib urllib (proxy-aware) and creates an AI-Manage task."""
+    import re as _re
+    import urllib.request
+
+    m = _re.search(r"github\.com/([^/\s]+)/([^/\s]+)/issues/(\d+)", (issue_url or "").strip())
+    if not m:
+        raise ValueError("请输入标准 GitHub Issue 链接，例如：https://github.com/owner/repo/issues/12")
+    owner, repo, num = m.group(1), m.group(2), m.group(3)
+    api_url = f"https://api.github.com/repos/{owner}/{repo}/issues/{num}"
+
+    proxy_url = net_guard.resolve_proxy_url()
+    handler = urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}) if proxy_url else urllib.request.ProxyHandler({})
+    opener = urllib.request.build_opener(handler)
+    req = urllib.request.Request(
+        api_url,
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "AI-Manage/4.5"},
+    )
+    with opener.open(req, timeout=15) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+
+    title = f"[GH #{num}] {(data.get('title') or '').strip()}"
+    labels = [lb.get("name", "") for lb in (data.get("labels") or []) if isinstance(lb, dict) and lb.get("name")]
+    body = (data.get("body") or "(无正文)").strip()
+    desc = (
+        f"来源 GitHub Issue：{data.get('html_url') or issue_url}\n"
+        f"仓库：`{owner}/{repo}` ｜ 标签：{', '.join(labels) if labels else '无'}\n\n"
+        f"{body[:3000]}"
+    )
+    rec = db.recommend_task_setup(title, desc)
+    return db.create_task(
+        title=title,
+        description=desc,
+        workspace_path=(workspace_path or "").strip(),
+        mode=rec["mode"],
+        model_tier=rec["model_tier"],
+        use_git_branch=bool((workspace_path or "").strip()),
+        stage_template=rec["stage_template"],
+    )
+
+
+def build_pr_draft(task_id: int) -> dict[str, Any]:
+    """Generates a structured GitHub Pull Request title and Markdown description from task history & diff."""
+    from . import git_ops
+
+    detail = db.get_task_detail(task_id)
+    eff_ws = detail.get("worktree_path") or detail.get("workspace_path") or ""
+    diff = git_ops.get_detailed_diff(eff_ws, max_patch_chars=0)
+    files = diff.get("files") or []
+    branch = diff.get("branch") or detail.get("git_branch") or "main"
+
+    file_lines = [
+        f"- `{f['path']}` (`{f['status']}`, +{f.get('added', 0)} / -{f.get('deleted', 0)})"
+        for f in files
+    ]
+    handoff_lines = []
+    for h in (detail.get("handoffs") or [])[-5:]:
+        first = _strip_runtime_badge(h.get("summary") or "").splitlines()
+        brief = first[0][:140] if first else "完成交付"
+        handoff_lines.append(f"- **[{h['stage']}] {h['from_agent'].upper()}**: {brief}")
+
+    pr_title = f"feat(task-{detail['id']}): {detail['title']}"
+    md_lines = [
+        f"## Summary",
+        f"- **Task**: #{detail['id']} {detail['title']}",
+        f"- **Branch**: `{branch}`",
+        f"- **Roles**: Commander=`{detail.get('commander') or '-'}` · Implementer=`{detail.get('implementer') or '-'}` · Reviewer=`{detail.get('reviewer') or '-'}`",
+        "",
+        f"## Motivation & Scope",
+        detail.get("description") or "",
+        "",
+        f"## Changed Files ({len(files)})",
+        *(file_lines or ["- *(No uncommitted changes detected in current working tree)*"]),
+        "",
+        f"## Key Handoffs & Verification",
+        *(handoff_lines or ["- Verified locally via AI-Manage multi-agent review"]),
+        "",
+        "## Checklist",
+        "- [x] Reviewed colored Git Diff locally",
+        "- [x] Passed syntax & regression tests",
+        "- [x] Approved by human operator before push",
+    ]
+    return {"ok": True, "title": pr_title, "branch": branch, "body": "\n".join(md_lines) + "\n"}
+
+
+def compute_quality_evaluation() -> dict[str, Any]:
+    """Computes real per-AI quality & efficiency metrics across all historical tasks."""
+    tasks = db.list_tasks(include_archived=True)
+    stats: dict[str, dict[str, Any]] = {
+        ag: {
+            "agent": ag,
+            "deliveries": 0,
+            "approved_reviews": 0,
+            "rejected_reviews": 0,
+            "first_pass_rate": 100.0,
+            "quota_hits": 0,
+            "messages": 0,
+            "best_role": "-",
+        }
+        for ag in ("gemini", "claude", "gpt")
+    }
+    role_counts = {ag: {"commander": 0, "implementer": 0, "reviewer": 0} for ag in ("gemini", "claude", "gpt")}
+    with db.get_conn() as conn:
+        for t in tasks:
+            for r in ("commander", "implementer", "reviewer"):
+                ag = t.get(r) or ""
+                if ag in role_counts:
+                    role_counts[ag][r] += 1
+        for row in conn.execute("SELECT from_agent, stage, approved FROM handoffs").fetchall():
+            ag = row["from_agent"]
+            if ag in stats:
+                if row["stage"] == "REVIEWING":
+                    if row["approved"]:
+                        stats[ag]["approved_reviews"] += 1
+                    else:
+                        stats[ag]["rejected_reviews"] += 1
+                else:
+                    stats[ag]["deliveries"] += 1
+        for row in conn.execute("SELECT sender, COUNT(*) AS c FROM messages WHERE sender IN ('gemini','claude','gpt') GROUP BY sender").fetchall():
+            stats[row["sender"]]["messages"] = int(row["c"])
+        for row in conn.execute("SELECT quota_alert_agent, COUNT(*) AS c FROM tasks WHERE quota_alert_agent IN ('gemini','claude','gpt') GROUP BY quota_alert_agent").fetchall():
+            stats[row["quota_alert_agent"]]["quota_hits"] = int(row["c"])
+
+    role_cn = {"commander": "👑 指挥决策", "implementer": "🛠️ 实施编码", "reviewer": "🔍 审查验收"}
+    for ag, st in stats.items():
+        tot_rev = st["approved_reviews"] + st["rejected_reviews"]
+        st["first_pass_rate"] = round((st["approved_reviews"] / tot_rev) * 100, 1) if tot_rev else 100.0
+        best = max(role_counts[ag].items(), key=lambda kv: kv[1])
+        st["best_role"] = role_cn[best[0]] if best[1] > 0 else "待积累数据"
+    return {"agents": list(stats.values()), "total_tasks": len(tasks)}

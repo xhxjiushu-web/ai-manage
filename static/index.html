@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>AI-Manage v4.0 智能联合指挥部</title>
+<title>AI-Manage v4.5 智能联合指挥部</title>
 <style>
   :root {
     --bg: #09090b; --panel: #101114; --card: #16181d; --card-hi: #1d2027;
@@ -161,7 +161,7 @@
 <header>
   <div class="brand">
     <button class="sm" onclick="togglePane('left')" title="折叠/展开左侧任务栏">◧</button>
-    <span>⚡ AI-Manage v4.0</span>
+    <span>⚡ AI-Manage v4.5</span>
     <span id="proxyPill" class="pill">检测代理中...</span>
     <span id="tokenPill" class="pill" style="cursor:pointer;" onclick="openAnalytics()" title="点击查看三家实时 Token 消耗与预算进度条">额度监控加载中...</span>
     <span id="stalePill" class="pill warn" style="display:none;"></span>
@@ -182,6 +182,7 @@
     <button id="railKanban" class="rail-btn" onclick="switchRail('kanban')" title="看板：多任务 5 列全局进度">📋<span>看板</span></button>
     <button id="railCode" class="rail-btn" onclick="switchRail('code')" title="代码：彩色 Diff、Worktree 与自动测试回灌">🎨<span>代码</span></button>
     <button id="railReport" class="rail-btn" onclick="switchRail('report')" title="汇报：大白话任务进展与 Token 统计">📊<span>汇报</span></button>
+    <button id="railAdvisor" class="rail-btn" onclick="openAdvisorModal()" title="选型推荐：评估任务难度，客观推荐最合适的 AI 软件与模型">🧭<span>选型</span></button>
     <button id="railTools" class="rail-btn" onclick="openCliModal()" title="引擎：模型、思考强度与 CLI 高级设置">⚙️<span>引擎</span></button>
     <div class="rail-spacer"></div>
     <button id="notifyBtn" class="rail-btn" onclick="toggleNotify()" title="切换桌面提示音与弹窗提醒">🔔<span>提醒</span></button>
@@ -377,7 +378,7 @@
     <details class="box">
       <summary>📁 各 AI 隔离目录</summary>
       <div class="fold-body">
-        <button class="sm" onclick="openFolder('D:\\ai-manage\\result')">打开 result 目录</button>
+        <button class="sm" onclick="openFolder('result')">打开 result 目录</button>
         <div id="dirsArea" style="display:flex;flex-direction:column;gap:4px;">选择任务后显示</div>
       </div>
     </details>
@@ -393,12 +394,34 @@
   </div>
 </div>
 
+<!-- Tool & Model Advisor Modal -->
+<div id="advisorModal" class="modal-bg" onclick="if(event.target===this)closeModal('advisorModal')">
+  <div class="modal" style="width:640px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <h3 style="margin:0;">🧭 智能任务评估 & 专业软件/模型推荐</h3>
+      <button class="sm" onclick="closeModal('advisorModal')">关闭</button>
+    </div>
+    <div style="font-size:12px;color:var(--muted);line-height:1.5;">
+      输入你想做的任务，系统会客观评估：<b>是否适合在 AI-Manage 里做？</b> 如果任务过于复杂或属于特定专业领域，会诚实推荐你转去哪款专业 AI 软件、搭配什么模型。
+    </div>
+    <input id="advTitle" placeholder="任务标题（如：百万行微服务全仓依赖重构 / 从0到1做在线原型 / 修复群聊超时）" />
+    <textarea id="advDesc" rows="3" placeholder="补充描述你的需求规模、技术栈或目标..."></textarea>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button class="primary" onclick="runToolAdvisor()">✨ 开始客观评估与推荐</button>
+    </div>
+    <div id="advResult" style="display:none;flex-direction:column;gap:8px;background:var(--bg);border:1px solid var(--border-hi);border-radius:10px;padding:12px;font-size:12.5px;line-height:1.6;"></div>
+  </div>
+</div>
+
 <!-- New Task Modal -->
 <div id="newTaskModal" class="modal-bg">
   <div class="modal">
     <div style="display:flex;justify-content:space-between;align-items:center;">
       <h3 style="margin:0;">发布新任务</h3>
-      <button class="sm primary" onclick="smartRecommend()">✨ 智能推荐配置</button>
+      <div style="display:flex;gap:6px;">
+        <button class="sm" onclick="importGithubIssuePrompt()" title="粘贴 GitHub Issue 链接自动拉取并建任务">🔗 导入 GitHub Issue</button>
+        <button class="sm primary" onclick="smartRecommend()">✨ 智能推荐配置</button>
+      </div>
     </div>
     <input id="ntTitle" placeholder="任务标题（如：重构用户登录模块 / 调研对比三种架构）" />
     <textarea id="ntDesc" rows="4" placeholder="详细描述你的需求与验收标准..."></textarea>
@@ -822,7 +845,10 @@ function renderTask(t) {
             <span class="mono" style="font-size:11px;">${escapeHtml(a.model)} (${escapeHtml(a.effort)})</span>
             <span style="color:#7dd3fc;">${escapeHtml(a.phase)}</span>
           </div>
-          <span class="mono" style="color:var(--muted);">⏱️ ${a.elapsed_sec}s</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            ${!a.done ? `<button class="warn sm" onclick="redirectAgentPrompt('${a.agent}')" title="立即中止当前思路并按新指令转向">🔀 中途纠偏</button>` : ''}
+            <span class="mono" style="color:var(--muted);">⏱️ ${a.elapsed_sec}s</span>
+          </div>
         </div>
         <div class="act-steps">${(a.events || []).map(e => `<div><span style="color:var(--muted);">${e.ts}</span> ${escapeHtml(e.text)}</div>`).join('')}</div>
         ${a.partial_text && !a.done ? `<div class="act-preview">${escapeHtml(a.partial_text)}</div>` : ''}
@@ -1012,7 +1038,11 @@ async function renderDiffAndHandoffs(t) {
       diffHtml = `
         <div class="box" style="gap:8px;">
           <h4>🎨 实时彩色代码 Diff（分支：${escapeHtml(d.branch || '-')} · 共 ${d.files.length} 个变更文件）
-            <button class="sm" onclick="loadTaskDetail(${t.id})">🔄 刷新 Diff</button>
+            <div style="display:flex;gap:5px;">
+              <button class="sm" onclick="showRepoMap(${t.id})">🗺️ Repo-Map</button>
+              <button class="sm primary" onclick="showPrDraft(${t.id})">📝 生成 PR 草稿</button>
+              <button class="sm" onclick="loadTaskDetail(${t.id})">🔄 刷新</button>
+            </div>
           </h4>
           ${filesHtml}
         </div>
@@ -1157,6 +1187,93 @@ function switchRail(mode) {
   else if (mode === 'report') setTab('report');
 }
 
+async function redirectAgentPrompt(agent) {
+  if (!activeTaskId) return;
+  const inst = prompt(`🔀 中途纠偏 ${agent.toUpperCase()}（将立即终止当前执行并按你的新方向继续）：`);
+  if (!inst || !inst.trim()) return;
+  try {
+    await api(`/api/tasks/${activeTaskId}/redirect`, {
+      method: 'POST',
+      body: JSON.stringify({ agent, instruction: inst.trim() })
+    });
+    toast(`🔀 已中途纠偏 ${agent.toUpperCase()}，正在按新指令执行`);
+    await loadTaskDetail(activeTaskId);
+  } catch (e) { toast('纠偏失败: ' + e.message); }
+}
+
+async function importGithubIssuePrompt() {
+  const url = prompt('粘贴公开 GitHub Issue 链接（例如 https://github.com/owner/repo/issues/1）：');
+  if (!url || !url.trim()) return;
+  const ws = document.getElementById('ntWs')?.value.trim() || '';
+  try {
+    toast('🔗 正在拉取 GitHub Issue...');
+    const t = await api('/api/github/import-issue', {
+      method: 'POST',
+      body: JSON.stringify({ url: url.trim(), workspace_path: ws })
+    });
+    closeModal('newTaskModal');
+    activeTaskId = t.id;
+    await refreshTasks();
+    toast(`✅ 已从 GitHub Issue 创建任务 #${t.id}`);
+  } catch (e) { toast('导入失败: ' + e.message); }
+}
+
+async function showRepoMap(tid) {
+  try {
+    const res = await api(`/api/tasks/${tid}/repo-map`);
+    const feed = document.getElementById('feedArea');
+    const txt = res.repo_map || '当前任务未绑定源码工作区或未扫描到核心代码文件。';
+    feed.innerHTML = `<div class="box"><h4>🗺️ 项目轻量 AST Repo-Map 符号地图 <button class="sm" onclick="setTab('handoffs')">↩️ 返回 Diff</button></h4><pre class="mono" style="white-space:pre-wrap;background:var(--bg);padding:10px;border-radius:8px;max-height:520px;overflow:auto;">${escapeHtml(txt)}</pre></div>`;
+  } catch (e) { toast(e.message); }
+}
+
+async function showPrDraft(tid) {
+  try {
+    const res = await api(`/api/tasks/${tid}/pr-draft`);
+    const full = `# ${res.title}\n\n${res.body}`;
+    const idx = codeStore.length;
+    codeStore.push(full);
+    const feed = document.getElementById('feedArea');
+    feed.innerHTML = `<div class="box">
+      <h4>📝 结构化 GitHub PR 草稿（分支：${escapeHtml(res.branch)}）
+        <div style="display:flex;gap:5px;">
+          <button class="sm primary" onclick="copyCodeIdx(${idx})">📋 一键复制 PR 内容</button>
+          <button class="sm" onclick="setTab('handoffs')">↩️ 返回 Diff</button>
+        </div>
+      </h4>
+      <pre class="mono" style="white-space:pre-wrap;background:var(--bg);padding:10px;border-radius:8px;max-height:520px;overflow:auto;">${escapeHtml(full)}</pre>
+    </div>`;
+  } catch (e) { toast(e.message); }
+}
+
+function openAdvisorModal() {
+  openModal('advisorModal');
+  const t = currentTask;
+  if (t && !document.getElementById('advTitle').value) {
+    document.getElementById('advTitle').value = t.title || '';
+    document.getElementById('advDesc').value = t.description || '';
+  }
+}
+
+async function runToolAdvisor() {
+  const title = document.getElementById('advTitle').value.trim();
+  const desc = document.getElementById('advDesc').value.trim();
+  if (!title && !desc) return toast('请先输入任务标题或描述');
+  const r = await api('/api/recommend-tool', { method: 'POST', body: JSON.stringify({ title, description: desc }) });
+  const box = document.getElementById('advResult');
+  const col = r.verdict === 'stay' ? '#86efac' : (r.verdict === 'hybrid' ? '#fde68a' : '#fca5a5');
+  box.style.display = 'flex';
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <b style="font-size:14px;color:${col};">${escapeHtml(r.badge)}</b>
+      <span class="pill">AI-Manage 匹配度：<b>${r.fit_score}/100</b></span>
+    </div>
+    <div><b>🛠️ 推荐软件：</b>${(r.recommended_tools || []).map(x => `<code class="inline">${escapeHtml(x)}</code>`).join(' / ')}</div>
+    <div><b>🧠 推荐模型：</b><span style="color:#93c5fd;">${escapeHtml(r.recommended_models)}</span></div>
+    <div><b>📌 客观原因：</b>${escapeHtml(r.why)}</div>
+    <div style="color:#cbd5e1;background:var(--card);padding:8px 10px;border-radius:8px;border:1px solid var(--border);"><b>💡 落地建议：</b>${escapeHtml(r.workflow_tip)}</div>`;
+}
+
 function openCmdPalette() {
   openModal('cmdModal');
   const inp = document.getElementById('cmdSearch');
@@ -1171,6 +1288,7 @@ function renderCmdPalette() {
     { label: '📋 切换至：多任务看板', hint: '一级视图', fn: () => switchRail('kanban') },
     { label: '🎨 切换至：代码 Diff 与 Worktree', hint: '一级视图', fn: () => switchRail('code') },
     { label: '📊 切换至：大白话任务汇报', hint: '一级视图', fn: () => switchRail('report') },
+    { label: '🧭 打开：任务难度评估与专业软件/模型推荐', hint: '选型顾问', fn: () => openAdvisorModal() },
     { label: '🌳 为当前任务绑定隔离 Worktree', hint: '进化 1', fn: () => bindTaskWorktree() },
     { label: '🧹 重置当前任务 AI 原生会话记忆', hint: '进化 2', fn: () => clearTaskSessions() },
     { label: '🧪 运行自动测试并在失败时回灌修复（最多2轮）', hint: '进化 3', fn: () => runTestFeedback() },
@@ -1603,6 +1721,13 @@ async function openAnalytics() {
         <tbody>${modelRows.join('') || '<tr><td colspan="6" style="color:var(--muted)">暂无近 7 天记录</td></tr>'}</tbody>
       </table>
     </div>
+    <h4 style="margin:6px 0 0;">🎯 三家 AI 质量与效率回溯评测（基于真实历史任务）</h4>
+    <table>
+      <thead><tr><th>AI 模型</th><th>最常胜任角色</th><th>阶段交付</th><th>审查一次通过率</th><th>触发限流</th><th>累计发言</th></tr></thead>
+      <tbody>${((d.quality_eval && d.quality_eval.agents) || []).map(q =>
+        `<tr><td><b>${q.agent.toUpperCase()}</b></td><td>${escapeHtml(q.best_role)}</td><td>${q.deliveries}</td><td><b>${q.first_pass_rate}%</b></td><td>${q.quota_hits}</td><td>${q.messages}</td></tr>`
+      ).join('')}</tbody>
+    </table>
     <h4 style="margin:6px 0 0;">任务协同统计（总任务 ${d.total_tasks} · 已完成 ${d.done_tasks} · 审查通过率 ${d.review_pass_rate}%）</h4>
     <table>
       <thead><tr><th>AI 模型</th><th>👑 指挥</th><th>🛠️ 实施</th><th>🔍 审查</th><th>提案</th><th>交付</th></tr></thead>
@@ -1685,7 +1810,7 @@ function copyPrompt(agent) {
   } else if (t.status === 'REVIEWING') {
     txt = `请调用 ai-manage MCP 的 get_task_detail(task_id=${t.id}) 审查实现结果与 Git Diff，以 agent="${agent}" 调用 submit_handoff(stage="REVIEWING", approved=true/false) 提交验收结论。`;
   } else if (t.status !== 'DONE' && t.status !== 'AWAITING_APPROVAL') {
-    txt = `请调用 ai-manage MCP 的 get_task_detail(task_id=${t.id}) 查看已获批方案，以 agent="${agent}" 先调用 acquire_file_locks 锁文件，完成当前阶段(${t.status})后调用 submit_handoff(stage="${t.status}") 交付。过程文档放 D:\\ai-manage\\${agent}\\task_${t.id}\\`;
+    txt = `请调用 ai-manage MCP 的 get_task_detail(task_id=${t.id}) 查看已获批方案，以 agent="${agent}" 先调用 acquire_file_locks 锁文件，完成当前阶段(${t.status})后调用 submit_handoff(stage="${t.status}") 交付。过程文档放专属目录 ${agent}/task_${t.id}/`;
   } else {
     txt = `请调用 ai-manage MCP 的 get_task_detail(task_id=${t.id}) 查看任务状态，并以 agent="${agent}" 使用 post_message 在统一群聊面板回复用户。`;
   }

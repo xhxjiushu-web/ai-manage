@@ -1,12 +1,11 @@
 {
-  "_comment": "以下为三端客户端（Antigravity / VS Code Claude / VS Code Codex）接入本机 ai-manage MCP 的标准配置片段。本软件不主动修改你的 C 盘配置文件，按需复制粘贴即可（0 封号风险）。",
   "mcpServers": {
     "ai-manage": {
-      "command": "D:\\pythondevelop\\Python314\\python.exe",
+      "command": "python",
       "args": [
         "-X",
         "utf8",
-        "D:\\ai-manage\\mcp_server.py"
+        "<YOUR_AI_MANAGE_DIR>/mcp_server.py"
       ]
     }
   }

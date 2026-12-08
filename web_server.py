@@ -33,7 +33,7 @@ BOOT_ID = uuid.uuid4().hex[:8]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from core import cli_runner, db, diagnostics, git_ops, net_guard, token_monitor
+from core import cli_runner, db, diagnostics, git_ops, net_guard, repo_map, token_monitor
 
 STATIC_INDEX = ROOT_DIR / "static" / "index.html"
 MCP_SNIPPET_FILE = ROOT_DIR / "config" / "mcp_snippets.json"
@@ -137,7 +137,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         if path == "/api/status":
             tasks = db.list_tasks(include_archived=False)
             stale_min = int(self.server.cfg.get("quota_monitor", {}).get("stale_heartbeat_minutes", 10))
-            snippet = MCP_SNIPPET_FILE.read_text(encoding="utf-8") if MCP_SNIPPET_FILE.is_file() else "{}"
+            snippet = diagnostics.build_local_mcp_snippet()
             usage = token_monitor.collect_all_token_usage()
             self._send_json(
                 {
@@ -169,6 +169,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         if path == "/api/analytics":
             data = db.get_analytics()
             data["token_usage"] = token_monitor.collect_all_token_usage()
+            data["quality_eval"] = diagnostics.compute_quality_evaluation()
             self._send_json(data)
             return
 
@@ -187,7 +188,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 {
                     "clients": diagnostics.check_three_clients_mcp(),
                     "proxy_probe": diagnostics.measure_proxy_latency(),
-                    "mcp_snippet": MCP_SNIPPET_FILE.read_text(encoding="utf-8") if MCP_SNIPPET_FILE.is_file() else "{}",
+                    "mcp_snippet": diagnostics.build_local_mcp_snippet(),
                 }
             )
             return
@@ -219,6 +220,24 @@ class RequestHandler(BaseHTTPRequestHandler):
         if m_report:
             try:
                 self._send_json(diagnostics.build_task_report(int(m_report.group(1))))
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        m_rmap = re.fullmatch(r"/api/tasks/(\d+)/repo-map", path)
+        if m_rmap:
+            try:
+                d = db.get_task_detail(int(m_rmap.group(1)))
+                eff_ws = d.get("worktree_path") or d.get("workspace_path") or ""
+                self._send_json({"ok": True, "repo_map": repo_map.build_repo_map(eff_ws)})
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        m_pr = re.fullmatch(r"/api/tasks/(\d+)/pr-draft", path)
+        if m_pr:
+            try:
+                self._send_json(diagnostics.build_pr_draft(int(m_pr.group(1))))
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, 400)
             return
@@ -266,6 +285,15 @@ class RequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/recommend":
                 self._send_json(db.recommend_task_setup(body.get("title", ""), body.get("description", "")))
+                return
+
+            if path == "/api/recommend-tool":
+                self._send_json(diagnostics.recommend_tool_and_model(body.get("title", ""), body.get("description", "")))
+                return
+
+            if path == "/api/github/import-issue":
+                t = diagnostics.import_github_issue(body.get("url", ""), body.get("workspace_path", ""))
+                self._send_json(t, 201)
                 return
 
             if path == "/api/files/preview":
@@ -456,6 +484,14 @@ class RequestHandler(BaseHTTPRequestHandler):
                         tid,
                         agent=body.get("agent", ""),
                         custom_prompt=body.get("prompt", ""),
+                    )
+                    self._send_json(res, 200 if res.get("started") else 400)
+                    return
+                if action == "redirect":
+                    res = cli_runner.redirect_running_agent(
+                        tid,
+                        agent=body.get("agent", ""),
+                        instruction=body.get("instruction", ""),
                     )
                     self._send_json(res, 200 if res.get("started") else 400)
                     return

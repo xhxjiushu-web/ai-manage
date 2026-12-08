@@ -25,7 +25,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from core import db, net_guard
+from core import db, net_guard, repo_map
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT_DIR / "config" / "config.json"
@@ -95,6 +95,33 @@ def kill_all_agents(task_id: int | None = None) -> dict[str, Any]:
     if task_id is not None and killed:
         db.post_message(task_id, "system", f"⏹️ **急停触发**：已立即中止 {', '.join(killed)} 的后台进程。")
     return {"killed": killed, "count": len(killed)}
+
+
+def redirect_running_agent(task_id: int, agent: str, instruction: str) -> dict[str, Any]:
+    """Mid-run course correction: terminates only the target agent's active process and re-dispatches with new guidance."""
+    ag = (agent or "").strip().lower()
+    if ag not in ("gemini", "claude", "gpt"):
+        return {"started": False, "message": f"未知 AI: {agent}"}
+    inst = (instruction or "").strip()
+    if not inst:
+        return {"started": False, "message": "纠偏指令不能为空"}
+
+    proc_to_kill = None
+    with _LOCK:
+        key = (task_id, ag)
+        proc_to_kill = _RUNNING_PROCS.pop(key, None)
+        if proc_to_kill is not None:
+            _KILLED_KEYS.add(key)
+        if task_id in _ACTIVE_RUNS:
+            _ACTIVE_RUNS[task_id].discard(ag)
+
+    if proc_to_kill is not None:
+        _terminate_proc_tree(proc_to_kill)
+        _activity_finish(task_id, ag, False, "已按用户中途纠偏转向")
+
+    db.post_message(task_id, "user", f"🔀 **中途纠偏 @{ag}**：{inst}")
+    launched = dispatch_group_reply(task_id, f"【用户中途纠偏，请立刻按最新方向调整】\n{inst}", target_agents=[ag])
+    return {"started": bool(launched), "launched": launched}
 
 
 def retry_single_agent(task_id: int, agent: str, custom_prompt: str = "") -> dict[str, Any]:
@@ -471,6 +498,7 @@ def _build_group_prompt(detail: dict[str, Any], agent: str, latest_user_msg: str
             "\n【工作区可写模式已开启】系统已为你放行当前工作区读写、代码修改与测试执行权限（全阶段可用）。\n"
             "若用户指令要求改代码、同步分支或跑测试，请直接动手执行，完成后用通俗语言简明汇报改了哪些文件及测试结果。\n"
             "【Git 红线】严禁擅自执行 `git commit` 或 `git push`！所有改动保留在工作区，必须等待用户审查 Diff 并明确同意后方可提交。\n"
+            "【安全护栏】严禁执行 `rm -rf`、`del /s /q`、`git push --force`、`DROP TABLE` 等不可逆破坏性命令。\n"
         )
     else:
         negotiating_hint += "\n【只读模式约束】用户已关闭写权限开关或未绑定工作区，请不要修改本地文件，直接用纯文字回复。\n"
@@ -897,6 +925,10 @@ def _run_single_agent(task_id: int, agent: str, latest_user_msg: str) -> None:
 
         use_resume = bool(cli_cfg.get("enable_session_resume", True))
         session_id = db.get_agent_sessions(task_id).get(agent, "") if use_resume else ""
+        if not session_id and (has_wt or has_ws):
+            rmap = repo_map.build_repo_map(cwd, max_chars=3200)
+            if rmap:
+                prompt += f"\n\n{rmap}\n"
 
         _activity_start(
             task_id,
