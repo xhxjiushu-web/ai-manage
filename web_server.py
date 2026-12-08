@@ -141,7 +141,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             usage = token_monitor.collect_all_token_usage()
             self._send_json(
                 {
-                    "version": "3.0.0",
+                    "version": "4.7.0",
                     "boot_id": BOOT_ID,
                     "proxy": self.server.watchdog.last_status,
                     "locks_count": len(db.list_all_locks()),

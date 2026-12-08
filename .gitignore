@@ -18,7 +18,9 @@ result/exports/
 # Isolated Git worktrees created per task
 .ai-worktrees/
 
-# Python cache
+# Python cache & OS files
 __pycache__/
 *.pyc
 .venv/
+.DS_Store
+Thumbs.db
