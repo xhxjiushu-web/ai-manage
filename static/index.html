@@ -3,42 +3,54 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>AI-Manage v3.0 智能联合指挥部</title>
+<title>AI-Manage v4.0 智能联合指挥部</title>
 <style>
   :root {
-    --bg: #0b1120; --panel: #111827; --card: #1e293b; --border: #293548;
-    --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8;
+    --bg: #09090b; --panel: #101114; --card: #16181d; --card-hi: #1d2027;
+    --border: rgba(255,255,255,0.085); --border-hi: rgba(255,255,255,0.16);
+    --text: #eceef2; --muted: #8a93a6; --accent: #5e6ad2; --accent-hi: #38bdf8;
     --gemini: #3b82f6; --claude: #f97316; --gpt: #10b981;
     --warn: #f59e0b; --danger: #ef4444; --ok: #22c55e;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
-  header { min-height: 50px; background: var(--panel); border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; padding: 6px 14px; flex-shrink: 0; gap: 8px; flex-wrap: wrap; }
-  .brand { font-weight: 700; font-size: 14.5px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  body { margin: 0; font-family: "Inter", "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; -webkit-font-smoothing: antialiased; }
+  header { min-height: 48px; background: rgba(16,17,20,.88); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; padding: 5px 14px; flex-shrink: 0; gap: 8px; flex-wrap: wrap; z-index: 20; }
+  .brand { font-weight: 700; font-size: 14px; letter-spacing: -0.02em; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .pill { font-size: 11.5px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-  .pill.ok { border-color: #166534; color: #86efac; background: #052e16; }
-  .pill.bad { border-color: #991b1b; color: #fca5a5; background: #450a0a; }
-  .pill.warn { border-color: #b45309; color: #fde68a; background: #451a03; }
+  .pill.ok { border-color: rgba(34,197,94,.35); color: #86efac; background: rgba(20,83,45,.28); }
+  .pill.bad { border-color: rgba(239,68,68,.4); color: #fca5a5; background: rgba(127,29,29,.35); }
+  .pill.warn { border-color: rgba(245,158,11,.4); color: #fde68a; background: rgba(120,53,15,.35); }
   .hdr-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .menu-wrap { position: relative; display: inline-block; }
-  .menu-pop { position: absolute; right: 0; top: calc(100% + 6px); min-width: 170px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 6px; display: none; flex-direction: column; gap: 4px; z-index: 60; box-shadow: 0 10px 28px rgba(0,0,0,.45); }
+  .menu-pop { position: absolute; right: 0; top: calc(100% + 6px); min-width: 180px; background: var(--card); border: 1px solid var(--border-hi); border-radius: 10px; padding: 6px; display: none; flex-direction: column; gap: 4px; z-index: 60; box-shadow: 0 12px 32px rgba(0,0,0,.55); }
   .menu-pop.open { display: flex; }
   .menu-pop button { text-align: left; width: 100%; border: none; background: transparent; padding: 6px 10px; border-radius: 7px; }
-  .menu-pop button:hover { background: var(--card); }
-  button { cursor: pointer; border: 1px solid var(--border); background: var(--card); color: var(--text); border-radius: 8px; padding: 5px 10px; font-size: 12.5px; transition: .15s; white-space: nowrap; }
-  button:hover { border-color: var(--accent); background: #26354d; }
-  button.primary { background: #0284c7; border-color: #0ea5e9; color: #fff; font-weight: 600; }
-  button.primary:hover { background: #0369a1; }
+  .menu-pop button:hover { background: var(--card-hi); }
+  button { cursor: pointer; border: 1px solid var(--border); background: var(--card); color: var(--text); border-radius: 8px; padding: 5px 10px; font-size: 12px; transition: background .15s, border-color .15s; white-space: nowrap; }
+  button:hover { border-color: var(--border-hi); background: var(--card-hi); }
+  button.primary { background: #4f5bd5; border-color: #6c77e8; color: #fff; font-weight: 600; }
+  button.primary:hover { background: #5e6ad2; }
   button.success { background: #15803d; border-color: #22c55e; color: #fff; font-weight: 600; }
   button.warn { background: #b45309; border-color: #f59e0b; color: #fff; font-weight: 600; }
   button.danger { background: #991b1b; border-color: #ef4444; color: #fff; }
   button.sm { padding: 3px 7px; font-size: 11px; border-radius: 6px; }
-  .main { flex: 1; display: grid; grid-template-columns: 260px 1fr 296px; min-height: 0; }
-  .main.hide-left { grid-template-columns: 0px 1fr 296px; }
-  .main.hide-right { grid-template-columns: 260px 1fr 0px; }
-  .main.hide-both { grid-template-columns: 0px 1fr 0px; }
+  /* Multi-level App Shell: 60px Primary Icon Rail + Secondary Content */
+  .shell { flex: 1; display: flex; min-height: 0; width: 100%; overflow: hidden; }
+  .rail { width: 60px; flex-shrink: 0; background: #0c0d10; border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; padding: 10px 6px; gap: 6px; z-index: 15; }
+  .rail-btn { width: 46px; height: 46px; border-radius: 10px; border: 1px solid transparent; background: transparent; color: var(--muted); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 0; font-size: 16px; position: relative; }
+  .rail-btn span { font-size: 9.5px; font-weight: 500; }
+  .rail-btn:hover { background: var(--card); color: var(--text); border-color: var(--border); }
+  .rail-btn.active { background: rgba(94,106,210,.18); color: #fff; border-color: rgba(94,106,210,.55); }
+  .rail-btn.active::before { content: ""; position: absolute; left: -6px; top: 12px; bottom: 12px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent-hi); }
+  .rail-spacer { flex: 1; }
+  .main { flex: 1; display: grid; grid-template-columns: 248px minmax(0, 1fr) 288px; min-height: 0; min-width: 0; overflow: hidden; }
+  .main.hide-left { grid-template-columns: 0px minmax(0, 1fr) 288px; }
+  .main.hide-right { grid-template-columns: 248px minmax(0, 1fr) 0px; }
+  .main.hide-both { grid-template-columns: 0px minmax(0, 1fr) 0px; }
   .main.hide-left .sidebar, .main.hide-both .sidebar { display: none; }
   .main.hide-right .rightbar, .main.hide-both .rightbar { display: none; }
+  .cmd-item { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 12.5px; border: 1px solid transparent; }
+  .cmd-item:hover { background: var(--card-hi); border-color: var(--border-hi); }
   details.box { padding: 0; }
   details.box > summary { list-style: none; cursor: pointer; padding: 8px 10px; font-size: 12.5px; font-weight: 600; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; user-select: none; }
   details.box > summary::-webkit-details-marker { display: none; }
@@ -74,7 +86,7 @@
   .st-REVIEWING { background: #4c1d95; color: #ddd6fe; }
   .st-PAUSED_QUOTA, .st-PAUSED_NETWORK { background: #7f1d1d; color: #fca5a5; }
   .st-DONE { background: #14532d; color: #86efac; }
-  .center { display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
+  .center { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; background: var(--bg); }
   .task-header { padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; gap: 7px; }
   .roles-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font-size: 12px; color: var(--muted); }
   .stepper { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; }
@@ -85,7 +97,7 @@
   .tab { padding: 4px 10px; border-radius: 8px; font-size: 12px; background: var(--card); border: 1px solid var(--border); cursor: pointer; }
   .tab.active { background: #0284c7; border-color: #38bdf8; color: #fff; font-weight: 600; }
   .feed { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 11px; }
-  .msg { max-width: 90%; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--card); line-height: 1.6; font-size: 13.5px; word-break: break-word; }
+  .msg { max-width: 92%; min-width: 0; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--card); line-height: 1.6; font-size: 13.5px; word-break: break-word; overflow-wrap: anywhere; }
   .msg.user { align-self: flex-end; background: #0c4a6e; border-color: #0284c7; }
   .msg.gemini { border-left: 4px solid var(--gemini); }
   .msg.claude { border-left: 4px solid var(--claude); }
@@ -101,7 +113,7 @@
   .md code.inline { background: rgba(15,23,42,.85); color: #7dd3fc; padding: 1px 5px; border-radius: 4px; font-family: Consolas, monospace; font-size: 12px; }
   .code-wrap { margin: 8px 0; border-radius: 8px; overflow: hidden; border: 1px solid #334155; background: #090e1a; }
   .code-hdr { display: flex; justify-content: space-between; align-items: center; padding: 4px 10px; background: #162032; font-size: 11px; color: var(--muted); }
-  .code-wrap pre { margin: 0; padding: 10px; overflow-x: auto; font-family: Consolas, monospace; font-size: 12px; color: #e2e8f0; line-height: 1.5; }
+  .code-wrap pre { margin: 0; padding: 10px; overflow-x: auto; font-family: Consolas, monospace; font-size: 12px; color: #e2e8f0; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
   .council-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
   .council-col { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
   .council-col.gemini { border-top: 4px solid var(--gemini); }
@@ -149,22 +161,13 @@
 <header>
   <div class="brand">
     <button class="sm" onclick="togglePane('left')" title="折叠/展开左侧任务栏">◧</button>
-    <span>⚡ AI-Manage v3.0</span>
+    <span>⚡ AI-Manage v4.0</span>
     <span id="proxyPill" class="pill">检测代理中...</span>
     <span id="tokenPill" class="pill" style="cursor:pointer;" onclick="openAnalytics()" title="点击查看三家实时 Token 消耗与预算进度条">额度监控加载中...</span>
     <span id="stalePill" class="pill warn" style="display:none;"></span>
   </div>
   <div class="hdr-actions">
-    <button id="kanbanBtn" onclick="toggleKanbanView()" title="切换多任务看板视图">📋 看板</button>
-    <div class="menu-wrap">
-      <button onclick="toggleToolsMenu(event)">🧰 工具 ▾</button>
-      <div id="toolsMenu" class="menu-pop">
-        <button id="notifyBtn" onclick="toggleNotify();closeToolsMenu()">🔔 提醒: 关</button>
-        <button onclick="openCliModal();closeToolsMenu()">⚙️ 群聊引擎高级设置</button>
-        <button onclick="openAnalytics();closeToolsMenu()">📊 协同与 Token 统计</button>
-        <button onclick="openDiagnostics();closeToolsMenu()">🩺 三端自检 & MCP 配置</button>
-      </div>
-    </div>
+    <button onclick="openCmdPalette()" title="快捷键 Ctrl+K 打开命令面板">⌘K 快捷命令</button>
     <button class="primary" onclick="openModal('newTaskModal')">+ 新任务</button>
     <button class="danger" onclick="killAllAgents()" title="全局急停：立即中止所有运行中的 AI 进程">⏹️ 急停</button>
     <button class="warn" onclick="restartServer()" title="热重启后台服务并自动刷新">🔄 重启</button>
@@ -172,6 +175,18 @@
     <button class="sm" onclick="togglePane('right')" title="折叠/展开右侧控制栏">◨</button>
   </div>
 </header>
+
+<div class="shell">
+  <nav class="rail" aria-label="一级导航">
+    <button id="railChat" class="rail-btn active" onclick="switchRail('chat')" title="指挥室：任务群聊与实时执行">💬<span>指挥室</span></button>
+    <button id="railKanban" class="rail-btn" onclick="switchRail('kanban')" title="看板：多任务 5 列全局进度">📋<span>看板</span></button>
+    <button id="railCode" class="rail-btn" onclick="switchRail('code')" title="代码：彩色 Diff、Worktree 与自动测试回灌">🎨<span>代码</span></button>
+    <button id="railReport" class="rail-btn" onclick="switchRail('report')" title="汇报：大白话任务进展与 Token 统计">📊<span>汇报</span></button>
+    <button id="railTools" class="rail-btn" onclick="openCliModal()" title="引擎：模型、思考强度与 CLI 高级设置">⚙️<span>引擎</span></button>
+    <div class="rail-spacer"></div>
+    <button id="notifyBtn" class="rail-btn" onclick="toggleNotify()" title="切换桌面提示音与弹窗提醒">🔔<span>提醒</span></button>
+    <button class="rail-btn" onclick="openDiagnostics()" title="三端自检与 MCP 配置">🩺<span>自检</span></button>
+  </nav>
 
 <div class="main">
   <aside class="sidebar">
@@ -199,6 +214,14 @@
           <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
             <span id="tTitle" style="font-size:15.5px;font-weight:700;"></span>
             <span id="tStatus" class="badge"></span>
+            <select id="statusQuickSel" style="padding:2px 6px;font-size:11.5px;border-radius:6px;" onchange="changeTaskStatus(this.value)" title="手动切换当前任务阶段">
+              <option value="NEGOTIATING">🗣️ 协商中</option>
+              <option value="AWAITING_APPROVAL">🚦 待批准</option>
+              <option value="IMPLEMENTING">✏️ 实施编码中</option>
+              <option value="REVIEWING">🔍 审查验收中</option>
+              <option value="DONE">✅ 已完成</option>
+            </select>
+            <button id="btnBackToImpl" class="success sm" style="display:none;" onclick="changeTaskStatus('IMPLEMENTING')">↩️ 退回实施阶段</button>
           </div>
           <div style="display:flex;gap:5px;flex-wrap:wrap;">
             <button class="sm" onclick="exportTaskMd()">📥 导出纪要</button>
@@ -216,6 +239,7 @@
           <div id="stepperArea" class="stepper"></div>
           <div class="tabs">
             <div id="tabChat" class="tab active" onclick="setTab('chat')">💬 统一群聊</div>
+            <div id="tabReport" class="tab" onclick="setTab('report')">📊 任务汇报</div>
             <div id="tabCouncil" class="tab" onclick="setTab('council')">⚖️ 三家并排对比</div>
             <div id="tabHandoffs" class="tab" onclick="setTab('handoffs')">📦 交付与Diff</div>
             <div id="tabFiles" class="tab" onclick="setTab('files')">📄 产物预览</div>
@@ -288,19 +312,30 @@
             <select id="sideEffortGpt" style="width:100%;padding:4px 5px;font-size:11.5px;" onchange="onSideEffortChange('gpt')" title="思考强度"></select>
           </div>
         </div>
-        <label title="仅在点击「批准进入实施(IMPLEMENTING)」且绑定工作区后自动放行；协商/审查阶段始终强制只读" style="display:flex;align-items:center;gap:5px;padding-top:6px;margin-top:2px;border-top:1px solid var(--border);color:#86efac;cursor:pointer;">
-          <input type="checkbox" id="chkAllowWrite" onchange="saveAutoToggles()" /> ✏️ 实施阶段允许改工作区代码
+        <label title="勾选后，只要任务绑定了工作区目录，所有阶段均放行读写与测试权限（严禁擅自 git commit/push）；取消勾选则全局强制只读" style="display:flex;align-items:center;gap:5px;padding-top:6px;margin-top:2px;border-top:1px solid var(--border);color:#86efac;cursor:pointer;">
+          <input type="checkbox" id="chkAllowWrite" onchange="saveAutoToggles()" /> ✏️ 允许改工作区代码（全阶段）
         </label>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <label title="自动使用三家官方 CLI 原生 --resume 续接同一会话上下文，提速且减少重复读代码" style="display:flex;align-items:center;gap:5px;color:#93c5fd;cursor:pointer;">
+            <input type="checkbox" id="chkSessionResume" onchange="saveAutoToggles()" /> 🔗 原生会话续接
+          </label>
+          <button class="sm" onclick="clearTaskSessions()" title="清空当前任务的 AI 原生会话记忆，下次开启新会话">🧹 重置</button>
+        </div>
       </div>
     </div>
 
     <div class="box">
-      <h4>🌿 Git 安全分支与 Worktree</h4>
+      <h4>🌿 Git Worktree 隔离与测试闭环</h4>
       <div id="gitInfo" class="mono">未绑定代码仓库</div>
+      <div id="wtBindInfo" class="mono" style="color:#a5b4fc;font-size:11px;"></div>
       <div style="display:flex;gap:5px;flex-wrap:wrap;">
+        <button class="primary sm" onclick="bindTaskWorktree()" title="为当前任务自动创建并绑定独立 Worktree，所有 AI 共享该隔离目录">🌳 绑定任务Worktree</button>
         <button class="success sm" onclick="gitAction('git-merge')">合并到主分支</button>
         <button class="danger sm" onclick="gitAction('git-rollback')">一键回滚</button>
-        <button class="sm" onclick="createWorktreePrompt()" title="为并行修改创建独立 Git Worktree 目录">🌳 建隔离 Worktree</button>
+      </div>
+      <div style="display:flex;gap:4px;margin-top:3px;">
+        <input id="testCmdInput" placeholder="测试命令（留空自动探测）" style="flex:1;padding:4px 7px;font-size:11.5px;" />
+        <button class="warn sm" onclick="runTestFeedback()" title="运行测试，失败时自动把报错喂给实施者修复（最多 2 轮）">🧪 测&修</button>
       </div>
       <div id="resultInfo" class="mono" style="color:#86efac;"></div>
     </div>
@@ -347,6 +382,15 @@
       </div>
     </details>
   </aside>
+</div>
+</div>
+
+<!-- Command Palette Modal (Ctrl+K) -->
+<div id="cmdModal" class="modal-bg" onclick="if(event.target===this)closeModal('cmdModal')">
+  <div class="modal" style="width:520px;padding:14px;gap:8px;">
+    <input id="cmdSearch" placeholder="⌘K 搜索操作、切换页面或跳转任务..." oninput="renderCmdPalette()" autofocus />
+    <div id="cmdList" style="display:flex;flex-direction:column;gap:4px;max-height:340px;overflow-y:auto;"></div>
+  </div>
 </div>
 
 <!-- New Task Modal -->
@@ -493,9 +537,16 @@ function openModal(id) { document.getElementById(id).classList.add('open'); }
 function closeModal(id) { document.getElementById(id).classList.remove('open'); }
 function copyText(txt) { navigator.clipboard.writeText(txt).then(() => toast('已复制到剪贴板')); }
 function copyCodeIdx(i) { copyText(codeStore[i] || ''); }
+function fillCodeToInput(i) {
+  const inp = document.getElementById('chatInput');
+  if (!inp) return;
+  inp.value = (codeStore[i] || '').trim();
+  inp.focus();
+  toast('🚀 已填入下方输入框，检查后直接点「发送」即可');
+}
 function escapeHtml(s) { return (s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
-// Lightweight XSS-safe Markdown Renderer with code block copy buttons
+// Lightweight XSS-safe Markdown Renderer with code block copy & one-click fill buttons
 function renderMd(raw) {
   if (!raw) return '';
   let text = escapeHtml(raw);
@@ -504,15 +555,25 @@ function renderMd(raw) {
     const idx = codeStore.length;
     const rawCode = code.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
     codeStore.push(rawCode);
+    const isDirectCmd = /^@(gemini|claude|gpt|codex)\b/i.test(rawCode.trim()) || /^(prompt|cmd)$/i.test(lang || '');
+    const fillBtn = isDirectCmd ? `<button class="sm primary" onclick="fillCodeToInput(${idx})">🚀 填入输入框</button>` : '';
     const token = `@@CODEBLOCK_${blocks.length}@@`;
-    blocks.push(`<div class="code-wrap"><div class="code-hdr"><span>${lang || 'text'}</span><button class="sm" onclick="copyCodeIdx(${idx})">📋 复制代码</button></div><pre>${code}</pre></div>`);
+    blocks.push(`<div class="code-wrap"><div class="code-hdr"><span>${lang || 'text'}</span><div style="display:flex;gap:5px;">${fillBtn}<button class="sm" onclick="copyCodeIdx(${idx})">📋 复制</button></div></div><pre>${code}</pre></div>`);
     return token;
   });
   text = text.replace(/`([^`\n]+)`/g, '<code class="inline">$1</code>');
   text = text.replace(/^###\s+(.+)$/gm, '<h3>$1</h3>');
   text = text.replace(/^##\s+(.+)$/gm, '<h2>$1</h2>');
   text = text.replace(/^#\s+(.+)$/gm, '<h1>$1</h1>');
-  text = text.replace(/^&gt;\s?(.+)$/gm, '<blockquote>$1</blockquote>');
+  text = text.replace(/^&gt;\s?(.+)$/gm, (_, qline) => {
+    const cleanQ = qline.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim();
+    if (/^@(gemini|claude|gpt|codex)\b/i.test(cleanQ)) {
+      const idx = codeStore.length;
+      codeStore.push(cleanQ);
+      return `<blockquote style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><span>${qline}</span><button class="sm primary" onclick="fillCodeToInput(${idx})">🚀 填入输入框</button></blockquote>`;
+    }
+    return `<blockquote>${qline}</blockquote>`;
+  });
   text = text.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
   text = text.replace(/^\s*[-*]\s+(.+)$/gm, '<li>$1</li>');
   text = text.replace(/(<li>[\s\S]*?<\/li>)/g, '<ul>$1</ul>').replace(/<\/ul>\s*<ul>/g, '');
@@ -544,7 +605,11 @@ async function toggleNotify() {
     await Notification.requestPermission();
   }
   notifyEnabled = !notifyEnabled;
-  document.getElementById('notifyBtn').textContent = notifyEnabled ? '🔔 提醒: 开' : '🔔 提醒: 关';
+  const nb = document.getElementById('notifyBtn');
+  if (nb) {
+    nb.classList.toggle('active', notifyEnabled);
+    nb.innerHTML = notifyEnabled ? '🔔<span>已开</span>' : '🔔<span>提醒</span>';
+  }
   toast(notifyEnabled ? '已开启桌面弹窗与提示音提醒' : '已关闭提醒');
 }
 
@@ -629,8 +694,11 @@ let forceScrollBottom = true, lastRenderedTaskId = null, lastRenderedMsgCount = 
 async function selectTask(id) {
   if (kanbanMode) {
     kanbanMode = false;
-    document.getElementById('kanbanBtn').classList.remove('primary');
     document.getElementById('kanbanView').style.display = 'none';
+    ['Chat', 'Kanban', 'Code', 'Report'].forEach(k => {
+      const el = document.getElementById('rail' + k);
+      if (el) el.classList.toggle('active', k === 'Chat');
+    });
   }
   activeTaskId = id;
   forceScrollBottom = true;
@@ -640,8 +708,9 @@ async function selectTask(id) {
 function setTab(tab) {
   currentTab = tab;
   if (tab === 'chat') forceScrollBottom = true;
-  ['chat', 'council', 'handoffs', 'files'].forEach(k => {
-    document.getElementById('tab' + k[0].toUpperCase() + k.slice(1)).classList.toggle('active', k === tab);
+  ['chat', 'report', 'council', 'handoffs', 'files'].forEach(k => {
+    const el = document.getElementById('tab' + k[0].toUpperCase() + k.slice(1));
+    if (el) el.classList.toggle('active', k === tab);
   });
   if (currentTask) renderTask(currentTask);
 }
@@ -669,6 +738,10 @@ function renderTask(t) {
   const stEl = document.getElementById('tStatus');
   stEl.className = `badge st-${t.status}`;
   stEl.textContent = STATUS_CN[t.status] || t.status;
+  const qs = document.getElementById('statusQuickSel');
+  if (qs && Array.from(qs.options).some(o => o.value === t.status)) qs.value = t.status;
+  const bti = document.getElementById('btnBackToImpl');
+  if (bti) bti.style.display = (t.status === 'REVIEWING') ? 'inline-block' : 'none';
   document.getElementById('archBtn').textContent = t.archived ? '♻️ 取消归档' : '📦 归档';
   document.getElementById('rCmd').textContent = t.commander || '待定';
   document.getElementById('rImp').textContent = t.implementer || '待定';
@@ -764,6 +837,8 @@ function renderTask(t) {
     }
     lastRenderedTaskId = t.id;
     lastRenderedMsgCount = t.messages.length;
+  } else if (currentTab === 'report') {
+    renderReportTab(t.id);
   } else if (currentTab === 'council') {
     const map = {};
     t.proposals.forEach(p => map[p.agent] = p);
@@ -797,12 +872,85 @@ function renderTask(t) {
   document.getElementById('gitInfo').textContent = !t.workspace_path
     ? '未绑定代码仓库（无需 Git 分支）'
     : (t.git_branch ? `分支: ${t.git_branch}` : '尚未创建安全分支（点批准后自动建）');
+  const wtEl = document.getElementById('wtBindInfo');
+  if (wtEl) wtEl.textContent = t.worktree_path ? `🌳 已强绑定 Worktree: ${t.worktree_path}` : '';
+  const tcEl = document.getElementById('testCmdInput');
+  if (tcEl && !tcEl.value && t.test_cmd) tcEl.value = t.test_cmd;
   document.getElementById('resultInfo').textContent = t.result_path ? `📦 最终归档: ${t.result_path}` : '';
   document.getElementById('dirsArea').innerHTML = Object.entries(t.agent_dirs || {}).map(([k, v]) => `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
       <span class="mono" style="font-size:11px;">${k}: task_${t.id}</span>
       <button class="sm" onclick="openFolder('${escapeHtml(v).replace(/\\/g, '\\\\')}')">📂 打开</button>
     </div>`).join('');
+}
+
+async function renderReportTab(tid) {
+  const feed = document.getElementById('feedArea');
+  try {
+    const r = await api(`/api/tasks/${tid}/report`);
+    const ov = r.overview || {};
+    const agentsHtml = (r.agents || []).map(a => `
+      <div class="council-col ${a.agent}" style="gap:6px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <b>${a.agent.toUpperCase()}</b>
+          <span class="badge st-PLANNING">${escapeHtml(a.role)}</span>
+        </div>
+        <div style="font-size:11.5px;color:var(--muted);">发言 ${a.msg_count} 次 · 最近：${escapeHtml(a.latest_time)}</div>
+        <div style="font-size:12.5px;line-height:1.55;color:#e2e8f0;background:var(--bg);padding:8px;border-radius:8px;border:1px solid var(--border);">${escapeHtml(a.latest_summary)}</div>
+        ${a.files && a.files.length ? `<div class="mono" style="font-size:11px;color:#86efac;">📎 产出：${escapeHtml(a.files.join(', '))}</div>` : ''}
+      </div>`).join('');
+
+    const filesRows = (r.changed_files || []).map(f => `
+      <tr>
+        <td class="mono">${escapeHtml(f.path)}</td>
+        <td><span class="badge st-PLANNING">${escapeHtml(f.status_cn)}</span></td>
+        <td style="color:#86efac;">+${f.added}</td>
+        <td style="color:#fca5a5;">-${f.deleted}</td>
+      </tr>`).join('');
+
+    const tlRows = (r.timeline || []).map(ev => `
+      <div style="display:flex;gap:8px;font-size:12.5px;padding:4px 0;border-bottom:1px solid rgba(41,53,72,.45);">
+        <span class="mono" style="color:var(--muted);flex-shrink:0;">${escapeHtml(ev.ts)}</span>
+        <span>${ev.icon} ${escapeHtml(ev.title)}</span>
+      </div>`).join('');
+
+    feed.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <div style="font-size:13px;color:var(--muted);">一眼看懂三家 AI 在任务 #${ov.task_id} 里到底干了什么（实时汇总，不消耗 Token）</div>
+        <div style="display:flex;gap:6px;">
+          <button class="sm primary" onclick="askCommanderBrief()">✨ 让指挥官写大白话总结</button>
+          <button class="sm" onclick="renderReportTab(${tid})">🔄 刷新汇报</button>
+        </div>
+      </div>
+      <div class="kpi-grid">
+        <div class="kpi"><div class="num" style="font-size:15px;">${escapeHtml(STATUS_CN[ov.status] || ov.status)}</div><div class="lbl">当前阶段</div></div>
+        <div class="kpi"><div class="num">${ov.changed_files_count || 0}</div><div class="lbl">改动文件 (+${ov.total_added||0} / -${ov.total_deleted||0})</div></div>
+        <div class="kpi"><div class="num">${ov.total_msgs || 0}</div><div class="lbl">群聊消息 (你发 ${ov.user_msgs||0} 条)</div></div>
+        <div class="kpi"><div class="num">${ov.handoff_count || 0}</div><div class="lbl">阶段交付 · ${escapeHtml(ov.branch || '-')}</div></div>
+      </div>
+      <div class="box">
+        <h4>👥 三家 AI 各自干了什么</h4>
+        <div class="council-grid">${agentsHtml}</div>
+      </div>
+      <div class="box">
+        <h4>📝 当前工作区代码改动清单 <button class="sm" onclick="setTab('handoffs')">🎨 去彩色 Diff 看细节</button></h4>
+        ${filesRows ? `<table><thead><tr><th>文件路径</th><th>状态</th><th>新增行</th><th>删除行</th></tr></thead><tbody>${filesRows}</tbody></table>` : '<div style="color:var(--muted);">当前主工作区暂无未提交的代码改动（如果改动在独立 Worktree 分支，可切到「📦 交付与Diff」查看）。</div>'}
+      </div>
+      <div class="box">
+        <h4>⏱️ 关键进展时间线（已过滤闲聊）</h4>
+        <div>${tlRows || '<span style="color:var(--muted);">暂无里程碑记录</span>'}</div>
+      </div>`;
+  } catch (e) {
+    feed.innerHTML = `<div class="box"><span style="color:#fca5a5;">生成任务汇报失败：${escapeHtml(e.message)}</span></div>`;
+  }
+}
+
+async function askCommanderBrief() {
+  if (!activeTaskId || !currentTask) return;
+  const cmd = currentTask.commander || 'claude';
+  const prompt = '请用最通俗的大白话给我做一次任务进展汇报（不要堆砌专业术语）：1. 到目前为止三家 AI 已经完成了什么；2. 实际改了哪些功能/文件；3. 现在卡在哪里或还差哪一步；4. 给我下一步直接可点或可粘贴的指令。';
+  await retryAgent(cmd, prompt);
+  setTab('chat');
 }
 
 async function renderFilesTab(tid) {
@@ -956,21 +1104,105 @@ function closeToolsMenu() {
 }
 document.addEventListener('click', closeToolsMenu);
 
-function toggleKanbanView() {
-  kanbanMode = !kanbanMode;
-  document.getElementById('kanbanBtn').classList.toggle('primary', kanbanMode);
+async function bindTaskWorktree() {
+  if (!activeTaskId) return toast('请先选择一个任务');
+  try {
+    const res = await api(`/api/tasks/${activeTaskId}/bind-worktree`, { method: 'POST', body: JSON.stringify({ agent: 'task' }) });
+    toast(res.message);
+    await loadTaskDetail(activeTaskId);
+  } catch (e) { toast('绑定 Worktree 失败: ' + e.message); }
+}
+
+async function clearTaskSessions() {
+  if (!activeTaskId) return toast('请先选择一个任务');
+  await api(`/api/tasks/${activeTaskId}/clear-sessions`, { method: 'POST', body: '{}' });
+  toast('🧹 已重置本任务的三家原生会话记忆');
+  await loadTaskDetail(activeTaskId);
+}
+
+async function runTestFeedback() {
+  if (!activeTaskId) return toast('请先选择一个任务');
+  const cmd = (document.getElementById('testCmdInput')?.value || '').trim();
+  try {
+    const res = await api(`/api/tasks/${activeTaskId}/run-tests`, {
+      method: 'POST',
+      body: JSON.stringify({ test_cmd: cmd, auto_fix: true, max_rounds: 2 })
+    });
+    toast(`🧪 已启动自动测试与失败回灌（最多 ${res.max_rounds} 轮）`);
+    switchRail('chat');
+    await loadTaskDetail(activeTaskId);
+  } catch (e) { toast('无法启动测试: ' + e.message); }
+}
+
+function switchRail(mode) {
+  ['Chat', 'Kanban', 'Code', 'Report'].forEach(k => {
+    const el = document.getElementById('rail' + k);
+    if (el) el.classList.toggle('active', k.toLowerCase() === mode);
+  });
   const kv = document.getElementById('kanbanView');
   const tv = document.getElementById('taskView');
   const es = document.getElementById('emptyState');
-  if (kanbanMode) {
+  if (mode === 'kanban') {
+    kanbanMode = true;
     kv.style.display = 'grid'; tv.style.display = 'none'; es.style.display = 'none';
     renderKanbanBoard();
-  } else {
-    kv.style.display = 'none';
-    if (activeTaskId && currentTask) tv.style.display = 'flex';
-    else es.style.display = 'block';
+    return;
   }
+  kanbanMode = false;
+  kv.style.display = 'none';
+  if (activeTaskId && currentTask) tv.style.display = 'flex';
+  else es.style.display = 'block';
+  if (mode === 'chat') setTab('chat');
+  else if (mode === 'code') setTab('handoffs');
+  else if (mode === 'report') setTab('report');
 }
+
+function openCmdPalette() {
+  openModal('cmdModal');
+  const inp = document.getElementById('cmdSearch');
+  if (inp) { inp.value = ''; inp.focus(); }
+  renderCmdPalette();
+}
+
+function renderCmdPalette() {
+  const q = (document.getElementById('cmdSearch')?.value || '').trim().toLowerCase();
+  const actions = [
+    { label: '💬 切换至：指挥室（统一群聊）', hint: '一级视图', fn: () => switchRail('chat') },
+    { label: '📋 切换至：多任务看板', hint: '一级视图', fn: () => switchRail('kanban') },
+    { label: '🎨 切换至：代码 Diff 与 Worktree', hint: '一级视图', fn: () => switchRail('code') },
+    { label: '📊 切换至：大白话任务汇报', hint: '一级视图', fn: () => switchRail('report') },
+    { label: '🌳 为当前任务绑定隔离 Worktree', hint: '进化 1', fn: () => bindTaskWorktree() },
+    { label: '🧹 重置当前任务 AI 原生会话记忆', hint: '进化 2', fn: () => clearTaskSessions() },
+    { label: '🧪 运行自动测试并在失败时回灌修复（最多2轮）', hint: '进化 3', fn: () => runTestFeedback() },
+    { label: '✨ 让指挥官生成大白话任务总结', hint: '汇报', fn: () => askCommanderBrief() },
+    { label: '📈 打开三家实时 Token 消耗与预算进度条', hint: '监控', fn: () => openAnalytics() },
+    { label: '⚙️ 打开群聊引擎与模型设置', hint: '设置', fn: () => openCliModal() },
+    { label: '🩺 打开三端自检 & MCP 配置', hint: '诊断', fn: () => openDiagnostics() },
+    { label: '⏹️ 全局急停（终止所有运行中 AI）', hint: '安全', fn: () => killAllAgents() },
+    { label: '🔄 热重启后台服务', hint: '系统', fn: () => restartServer() },
+  ];
+  (cachedTaskList || []).forEach(t => {
+    actions.push({ label: `📌 跳转任务 #${t.id} ${t.title}`, hint: STATUS_CN[t.status] || t.status, fn: () => { switchRail('chat'); selectTask(t.id); } });
+  });
+  const filtered = actions.filter(a => !q || a.label.toLowerCase().includes(q) || a.hint.toLowerCase().includes(q));
+  window._cmdActions = filtered;
+  document.getElementById('cmdList').innerHTML = filtered.map((a, i) => `
+    <div class="cmd-item" onclick="closeModal('cmdModal');window._cmdActions[${i}].fn()">
+      <span>${escapeHtml(a.label)}</span>
+      <span class="mono" style="font-size:11px;color:var(--muted);">${escapeHtml(a.hint)}</span>
+    </div>`).join('') || '<div style="color:var(--muted);padding:8px;font-size:12px;">无匹配命令</div>';
+}
+
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    openCmdPalette();
+  } else if (e.key === 'Escape') {
+    closeModal('cmdModal');
+  }
+});
+
+function toggleKanbanView() { switchRail(kanbanMode ? 'chat' : 'kanban'); }
 
 function renderKanbanBoard() {
   const cols = [
@@ -985,7 +1217,7 @@ function renderKanbanBoard() {
     const items = cachedTaskList.filter(t => c.match(t.status));
     return `<div class="kb-col">
       <h4><span>${c.title}</span><span class="badge st-${c.key}">${items.length}</span></h4>
-      ${items.map(t => `<div class="kb-card" onclick="kanbanMode=false;document.getElementById('kanbanBtn').classList.remove('primary');document.getElementById('kanbanView').style.display='none';selectTask(${t.id});">
+      ${items.map(t => `<div class="kb-card" onclick="switchRail('chat');selectTask(${t.id});">
         <b>#${t.id} ${escapeHtml(t.title)}</b>
         <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between;">
           <span>👑${t.commander||'-'} 🛠️${t.implementer||'-'}</span>
@@ -1142,6 +1374,8 @@ async function refreshCliConfig() {
     document.getElementById('chkAutoGpt').checked = !!ar.gpt;
     const wEl = document.getElementById('chkAllowWrite');
     if (wEl) wEl.checked = d.config.allow_workspace_write !== false;
+    const rEl = document.getElementById('chkSessionResume');
+    if (rEl) rEl.checked = d.config.enable_session_resume !== false;
     const disc = d.discovered || {};
     document.getElementById('stCliGemini').textContent = disc.gemini?.available ? `(${disc.gemini.mode})` : '(仅MCP)';
     document.getElementById('stCliClaude').textContent = disc.claude?.available ? '(CLI就绪)' : '(未找到)';
@@ -1160,6 +1394,7 @@ async function refreshCliConfig() {
 
 async function saveAutoToggles() {
   const allowWrite = document.getElementById('chkAllowWrite') ? document.getElementById('chkAllowWrite').checked : true;
+  const sessResume = document.getElementById('chkSessionResume') ? document.getElementById('chkSessionResume').checked : true;
   await api('/api/cli-config', {
     method: 'POST',
     body: JSON.stringify({
@@ -1168,10 +1403,11 @@ async function saveAutoToggles() {
         claude: document.getElementById('chkAutoClaude').checked,
         gpt: document.getElementById('chkAutoGpt').checked
       },
-      allow_workspace_write: allowWrite
+      allow_workspace_write: allowWrite,
+      enable_session_resume: sessResume
     })
   });
-  toast(allowWrite ? '已更新设置（实施阶段允许写工作区）' : '已更新设置（全局强制只读）');
+  toast(allowWrite ? '已保存设置（全阶段可写）' : '已保存设置（全局只读）');
 }
 
 async function openCliModal() {
@@ -1275,6 +1511,15 @@ async function startCritique() {
   await api(`/api/tasks/${activeTaskId}/critique`, { method: 'POST', body: JSON.stringify({ focus_note: focus }) });
   await refreshTasks();
   toast('已发起二轮互评，点击右侧口令通知三家互评挑刺');
+}
+
+async function changeTaskStatus(newStatus) {
+  if (!activeTaskId || !newStatus) return;
+  try {
+    await api(`/api/tasks/${activeTaskId}/status`, { method: 'POST', body: JSON.stringify({ status: newStatus }) });
+    await refreshTasks();
+    toast(newStatus === 'IMPLEMENTING' ? '✏️ 已切换为实施编码中（工作区写权限已解锁）' : `已切换状态为 ${STATUS_CN[newStatus] || newStatus}`);
+  } catch (e) { toast('切换状态失败: ' + e.message); }
 }
 
 async function editStages() {
@@ -1448,19 +1693,35 @@ function copyPrompt(agent) {
 }
 
 async function restartServer() {
-  if (!confirm('确认重启 AI-Manage 后台服务？重启期间当前页面会自动等待并刷新。')) return;
+  if (!confirm('确认重启 AI-Manage 后台服务？重启期间当前页面会自动等待新进程就绪并刷新。')) return;
+  let oldBootId = '';
+  try {
+    const st = await api('/api/status');
+    oldBootId = st.boot_id || '';
+  } catch (e) {}
   toast('🔄 正在重启后台服务，请稍候...');
-  try { await api('/api/restart', { method: 'POST', body: '{}' }); } catch (e) {}
+  try {
+    await api('/api/restart', { method: 'POST', body: '{}' });
+  } catch (e) {
+    toast('当前旧后台不支持热重启，请点「退出」后双击 启动AI协同中枢.bat');
+    return;
+  }
   const pill = document.getElementById('proxyPill');
   if (pill) { pill.className = 'pill warn'; pill.textContent = '🔄 后台重启中...'; }
   for (let i = 0; i < 20; i++) {
-    await new Promise(r => setTimeout(r, 800));
+    await new Promise(r => setTimeout(r, 700));
     try {
       const r = await fetch('/api/status');
-      if (r.ok) { location.reload(); return; }
+      if (r.ok) {
+        const d = await r.json();
+        if (!oldBootId || (d.boot_id && d.boot_id !== oldBootId)) {
+          location.reload();
+          return;
+        }
+      }
     } catch (e) {}
   }
-  toast('后台未能在 16 秒内恢复，请手动双击 启动AI协同中枢.bat');
+  toast('后台未能在 14 秒内切到新进程，请点「退出」后手动双击 启动AI协同中枢.bat');
 }
 
 async function shutdownServer() {

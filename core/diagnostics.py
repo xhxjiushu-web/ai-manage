@@ -187,3 +187,99 @@ def export_task_markdown(task_id: int) -> dict[str, Any]:
     out_file = export_dir / f"task_{detail['id']}_{db.safe_slug(detail['title'])}_summary.md"
     out_file.write_text(md_text, encoding="utf-8")
     return {"path": str(out_file), "filename": out_file.name, "markdown": md_text}
+
+
+def _strip_runtime_badge(text: str) -> str:
+    lines = [l for l in (text or "").splitlines() if not l.strip().startswith("> 🏷️ 实测运行")]
+    return "\n".join(lines).strip()
+
+
+def build_task_report(task_id: int) -> dict[str, Any]:
+    """Builds a plain-Chinese executive report of what all 3 AIs actually did in this task."""
+    from . import git_ops
+
+    detail = db.get_task_detail(task_id)
+    msgs = detail.get("messages") or []
+    handoffs = detail.get("handoffs") or []
+    task_files = list_task_files(task_id)
+    eff_ws = detail.get("worktree_path") or detail.get("workspace_path") or ""
+    diff_info = git_ops.get_detailed_diff(eff_ws, max_patch_chars=0)
+
+    status_map = {"M": "已修改", "A": "新增", "D": "删除", "??": "新增(未跟踪)", "R": "重命名"}
+    changed_files = []
+    total_added = 0
+    total_deleted = 0
+    for f in diff_info.get("files") or []:
+        add_n = int(f.get("added") or 0)
+        del_n = int(f.get("deleted") or 0)
+        total_added += add_n
+        total_deleted += del_n
+        changed_files.append({
+            "path": f["path"],
+            "status": f["status"],
+            "status_cn": status_map.get(f["status"], f["status"]),
+            "added": add_n,
+            "deleted": del_n,
+        })
+
+    role_lookup = {
+        detail.get("commander") or "": "👑 指挥官（决策）",
+        detail.get("implementer") or "": "🛠️ 实施者（写代码）",
+        detail.get("reviewer") or "": "🔍 审查者（验收）",
+    }
+    agents_summary = []
+    for ag in ("gemini", "claude", "gpt"):
+        ag_msgs = [m for m in msgs if m.get("sender") == ag]
+        latest = ag_msgs[-1] if ag_msgs else None
+        latest_txt = _strip_runtime_badge(latest["content"]) if latest else ""
+        ag_files = [f["name"] for f in task_files if f.get("owner") == ag]
+        agents_summary.append({
+            "agent": ag,
+            "role": role_lookup.get(ag, "协作参与"),
+            "msg_count": len(ag_msgs),
+            "latest_time": latest["created_at"] if latest else "-",
+            "latest_summary": (latest_txt[:260] + ("..." if len(latest_txt) > 260 else "")) if latest_txt else "暂未发言",
+            "files": ag_files,
+        })
+
+    timeline = []
+    timeline.append({"ts": detail.get("created_at", ""), "icon": "📌", "title": f"任务创建：{detail['title']}"})
+    for m in msgs:
+        mt = m.get("msg_type") or ""
+        sd = m.get("sender") or ""
+        ct = (m.get("content") or "").strip().splitlines()[0][:120] if m.get("content") else ""
+        if sd == "system" and (mt in ("approval_gate", "status_change", "discussion") or any(k in ct for k in ("批准", "切入安全分支", "交付", "急停", "切换阶段", "Worktree"))):
+            timeline.append({"ts": m["created_at"], "icon": "⚡", "title": ct})
+    for h in handoffs:
+        first_line = _strip_runtime_badge(h.get("summary") or "").splitlines()
+        brief = first_line[0][:110] if first_line else "完成阶段交付"
+        timeline.append({
+            "ts": h.get("created_at", ""),
+            "icon": "📦",
+            "title": f"[{h['stage']}] {h['from_agent'].upper()} ➔ {(h.get('to_agent') or '').upper()}：{brief}",
+        })
+    timeline.sort(key=lambda x: x["ts"])
+
+    return {
+        "ok": True,
+        "overview": {
+            "task_id": detail["id"],
+            "title": detail["title"],
+            "description": detail["description"],
+            "status": detail["status"],
+            "commander": detail.get("commander") or "待定",
+            "implementer": detail.get("implementer") or "待定",
+            "reviewer": detail.get("reviewer") or "待定",
+            "total_msgs": len(msgs),
+            "user_msgs": sum(1 for m in msgs if m.get("sender") == "user"),
+            "handoff_count": len(handoffs),
+            "branch": diff_info.get("branch") or detail.get("git_branch") or "未绑定",
+            "worktree_count": len(diff_info.get("worktrees") or []),
+            "changed_files_count": len(changed_files),
+            "total_added": total_added,
+            "total_deleted": total_deleted,
+        },
+        "agents": agents_summary,
+        "changed_files": changed_files,
+        "timeline": timeline[-18:],
+    }

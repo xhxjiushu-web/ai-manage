@@ -23,8 +23,14 @@ description: >-
 2. **协商角色（`NEGOTIATING` 阶段）**：调用 `submit_proposal(...)` 给出你的方案要点、风险提示、自荐角色以及对三方（指挥/实施/审查）的投票。**严禁在用户点击批准前修改任何业务代码！**
 3. **实施编码（`IMPLEMENTING` 阶段，必须已获用户批准）**：
    - 改文件前必须先调 `acquire_file_locks(task_id, agent, file_paths)`；若返回冲突必须停止等待。
+   - **Git 提交红线**：严禁擅自执行 `git commit` 或 `git push`，所有代码修改完成后保留在工作区，交由用户审查 Diff 并明确同意后再提交。
    - 完成后调 `submit_handoff(task_id, from_agent, stage="IMPLEMENTING", summary=..., artifacts=[...])`，系统会自动校验文件并抓取 Git Diff 交给审查者。
 4. **审查验收（`REVIEWING` 阶段）**：核对实现与 Diff，调用 `submit_handoff(stage="REVIEWING", approved=true/false, summary=...)`。若 `approved=true`，系统自动归档到 `D:\ai-manage\result\`。
 
-## 3. 额度耗尽处理
+## 3. 决策位（指挥官）输出规范
+- 当你担任任务的 `commander`（指挥官/决策位）时，每次发言末尾必须给出：
+  1. **下一步动作**：1 句话明确现在该谁做什么；
+  2. **可直接粘贴发送的指令**：用独立 ` ```text ` 代码块给出以 `@gpt` / `@gemini` / `@claude` 开头的完整指令，方便用户一键填入输入框或复制转发。
+
+## 4. 额度耗尽处理
 - 一旦遇到限流或额度不足，立刻调用 `report_quota_exhausted(task_id, agent, reason)`，由用户在面板决定改派给剩下两家中的哪一家。

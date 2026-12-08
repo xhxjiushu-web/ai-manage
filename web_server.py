@@ -19,7 +19,9 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
+import uuid
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT_DIR = Path(__file__).resolve().parent
+BOOT_ID = uuid.uuid4().hex[:8]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
@@ -138,7 +141,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             usage = token_monitor.collect_all_token_usage()
             self._send_json(
                 {
-                    "version": "2.2.0",
+                    "version": "3.0.0",
+                    "boot_id": BOOT_ID,
                     "proxy": self.server.watchdog.last_status,
                     "locks_count": len(db.list_all_locks()),
                     "tasks_count": len(tasks),
@@ -205,9 +209,18 @@ class RequestHandler(BaseHTTPRequestHandler):
         if m_diff:
             try:
                 d = db.get_task_detail(int(m_diff.group(1)))
-                self._send_json(git_ops.get_detailed_diff(d.get("workspace_path", "")))
+                eff_ws = d.get("worktree_path") or d.get("workspace_path") or ""
+                self._send_json(git_ops.get_detailed_diff(eff_ws))
             except Exception as exc:
                 self._send_json({"ok": False, "message": str(exc), "files": [], "worktrees": []}, 400)
+            return
+
+        m_report = re.fullmatch(r"/api/tasks/(\d+)/report", path)
+        if m_report:
+            try:
+                self._send_json(diagnostics.build_task_report(int(m_report.group(1))))
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
             return
 
         m_task = re.fullmatch(r"/api/tasks/(\d+)", path)
@@ -368,6 +381,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                 if action == "stages":
                     self._send_json(db.update_stage_plan(tid, stages=body.get("stages", "")))
                     return
+                if action == "status":
+                    self._send_json(db.set_task_status(tid, status=body.get("status", ""), note=body.get("note", "")))
+                    return
                 if action == "archive":
                     self._send_json(db.archive_task(tid, archived=bool(body.get("archived", True))))
                     return
@@ -394,15 +410,46 @@ class RequestHandler(BaseHTTPRequestHandler):
                     return
                 if action == "git-merge":
                     d = db.get_task_detail(tid)
-                    ok, msg = git_ops.merge_task_branch(d["workspace_path"], d["git_branch"], tid)
+                    ok, msg = git_ops.merge_task_branch(
+                        d["workspace_path"], d["git_branch"], tid, worktree_path=d.get("worktree_path", "")
+                    )
+                    if ok and d.get("worktree_path"):
+                        with db.get_conn() as conn:
+                            conn.execute("UPDATE tasks SET worktree_path = '' WHERE id = ?", (tid,))
                     db.post_message(tid, "system", f"🌿 Git 合并结果：{msg}")
                     self._send_json({"ok": ok, "message": msg, "task": db.get_task_detail(tid)})
                     return
                 if action == "git-rollback":
                     d = db.get_task_detail(tid)
-                    ok, msg = git_ops.rollback_task_branch(d["workspace_path"], d["git_branch"])
+                    ok, msg = git_ops.rollback_task_branch(
+                        d["workspace_path"], d["git_branch"], worktree_path=d.get("worktree_path", "")
+                    )
+                    if ok and d.get("worktree_path"):
+                        with db.get_conn() as conn:
+                            conn.execute("UPDATE tasks SET worktree_path = '', git_branch = '' WHERE id = ?", (tid,))
                     db.post_message(tid, "system", f"↩️ Git 回滚结果：{msg}")
                     self._send_json({"ok": ok, "message": msg, "task": db.get_task_detail(tid)})
+                    return
+                if action == "bind-worktree":
+                    ok, wt_path, msg = db.bind_task_worktree(tid, agent=body.get("agent", "task"))
+                    self._send_json({"ok": ok, "path": wt_path, "message": msg, "task": db.get_task_detail(tid)}, 200 if ok else 400)
+                    return
+                if action == "clear-sessions":
+                    db.clear_agent_sessions(tid, agent=body.get("agent", ""))
+                    db.post_message(tid, "system", "🧹 已重置该任务的 AI 原生会话上下文，下次发言将开启全新会话。")
+                    self._send_json({"ok": True})
+                    return
+                if action == "run-tests":
+                    tcmd = (body.get("test_cmd") or "").strip()
+                    if tcmd:
+                        db.set_task_test_cmd(tid, tcmd)
+                    res = cli_runner.dispatch_test_feedback_loop(
+                        tid,
+                        test_cmd=tcmd,
+                        auto_fix=bool(body.get("auto_fix", True)),
+                        max_rounds=int(body.get("max_rounds", 2)),
+                    )
+                    self._send_json(res, 200 if res.get("started") else 400)
                     return
                 if action == "retry-agent":
                     res = cli_runner.retry_single_agent(
@@ -439,16 +486,15 @@ class RequestHandler(BaseHTTPRequestHandler):
         os._exit(0)
 
     def _graceful_restart(self) -> None:
-        time.sleep(0.25)
+        time.sleep(0.2)
         self.server.watchdog.stop()
         self.server.shutdown()
         self.server.server_close()
-        cmd = [sys.executable, "-X", "utf8", str(ROOT_DIR / "web_server.py"), "--no-browser"]
+        cmd = [sys.executable, "-X", "utf8", str(ROOT_DIR / "web_server.py"), "--no-browser", "--skip-startup-probe"]
         flags = 0
         if os.name == "nt":
             flags = (
-                getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
                 | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
             )
         subprocess.Popen(

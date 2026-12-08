@@ -93,10 +93,16 @@ def get_current_branch(workspace_path: str) -> str:
     return out if c == 0 else ""
 
 
-def rollback_task_branch(workspace_path: str, branch_name: str) -> tuple[bool, str]:
+def rollback_task_branch(workspace_path: str, branch_name: str, worktree_path: str = "") -> tuple[bool, str]:
     ws = Path(workspace_path)
     if not ws.is_dir():
         return False, "工作区目录不存在"
+    if worktree_path and Path(worktree_path).is_dir():
+        _run_git(ws, ["worktree", "remove", "--force", worktree_path], timeout=20)
+        _run_git(ws, ["worktree", "prune"])
+        if branch_name and branch_name not in ("main", "master"):
+            _run_git(ws, ["branch", "-D", branch_name])
+        return True, f"已移除隔离 Worktree 并清理分支 `{branch_name}`（主分支毫发无损）"
     # Determine default base branch (main or master)
     base = "main"
     c_main, _, _ = _run_git(ws, ["rev-parse", "--verify", "main"])
@@ -115,12 +121,13 @@ def rollback_task_branch(workspace_path: str, branch_name: str) -> tuple[bool, s
     return True, f"已回滚至 `{base}` 并清理安全分支 `{branch_name}`"
 
 
-def merge_task_branch(workspace_path: str, branch_name: str, task_id: int) -> tuple[bool, str]:
+def merge_task_branch(workspace_path: str, branch_name: str, task_id: int, worktree_path: str = "") -> tuple[bool, str]:
     ws = Path(workspace_path)
     if not ws.is_dir():
         return False, "工作区目录不存在"
-    _run_git(ws, ["add", "-A"])
-    _run_git(ws, ["commit", "-m", f"feat(ai-manage): complete task #{task_id}"])
+    commit_dir = Path(worktree_path) if (worktree_path and Path(worktree_path).is_dir()) else ws
+    _run_git(commit_dir, ["add", "-A"])
+    _run_git(commit_dir, ["commit", "-m", f"feat(ai-manage): complete task #{task_id}"])
 
     base = "main"
     c_main, _, _ = _run_git(ws, ["rev-parse", "--verify", "main"])
@@ -139,6 +146,11 @@ def merge_task_branch(workspace_path: str, branch_name: str, task_id: int) -> tu
     c_mg, _, err_mg = _run_git(ws, ["merge", "--no-ff", branch_name, "-m", f"merge: task #{task_id} ({branch_name})"])
     if c_mg != 0:
         return False, f"合并冲突，请在编辑器处理: {err_mg}"
+    if worktree_path and Path(worktree_path).is_dir():
+        _run_git(ws, ["worktree", "remove", "--force", worktree_path], timeout=20)
+        _run_git(ws, ["worktree", "prune"])
+        _run_git(ws, ["branch", "-d", branch_name])
+        return True, f"已将隔离 Worktree 分支 `{branch_name}` 合并至 `{base}` 并自动清理目录"
     return True, f"已将 `{branch_name}` 成功合并至 `{base}`"
 
 

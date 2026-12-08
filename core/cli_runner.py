@@ -230,6 +230,7 @@ def load_cli_config() -> dict[str, Any]:
             "gpt": bool((cli.get("auto_reply") or {}).get("gpt", True)),
         },
         "allow_workspace_write": bool(cli.get("allow_workspace_write", True)),
+        "enable_session_resume": bool(cli.get("enable_session_resume", True)),
         "timeout_seconds": int(cli.get("timeout_seconds", 600)),
         "gemini_model": (cli.get("gemini_model") or "").strip(),
         "gemini_effort": (cli.get("gemini_effort") or "").strip(),
@@ -253,6 +254,8 @@ def save_cli_config(updates: dict[str, Any]) -> dict[str, Any]:
                 ar[ag] = bool(updates["auto_reply"][ag])
     if "allow_workspace_write" in updates:
         cli["allow_workspace_write"] = bool(updates["allow_workspace_write"])
+    if "enable_session_resume" in updates:
+        cli["enable_session_resume"] = bool(updates["enable_session_resume"])
     for key in (
         "gemini_model", "gemini_effort",
         "claude_model", "claude_effort",
@@ -460,31 +463,42 @@ def _build_group_prompt(detail: dict[str, Any], agent: str, latest_user_msg: str
     negotiating_hint = ""
     if detail["status"] == "NEGOTIATING":
         negotiating_hint = (
-            "\n当前任务处于【三方纯文字自协商阶段】：严禁调用任何终端命令(run_command)、严禁读写或扫描本地文件，请直接用纯文字作答！\n"
-            "请在简洁回答用户问题/给出方案要点后，在回复最末行附带一行标准角色投票标记：\n"
+            "\n当前任务处于【三方自协商阶段】：请在简洁回答用户问题/给出方案要点后，在回复最末行附带一行标准角色投票标记：\n"
             "[VOTE: role=<commander|implementer|reviewer>, conf=<1-100>, cmd=<gemini|claude|gpt>, imp=<gemini|claude|gpt>, rev=<gemini|claude|gpt>]\n"
         )
-    elif can_write:
-        negotiating_hint = (
-            "\n【实施编码模式已授权】用户已批准进入 IMPLEMENTING 阶段，系统已为你放行当前工作区写入与测试权限。\n"
-            "若用户指令要求动手改代码、切分支或跑测试，请直接在工作区执行（优先配合 ai-manage MCP 的 acquire_file_locks/release_file_locks 防止冲突），完成后简洁汇报改动文件与验证结果。\n"
-        )
-    elif detail["status"] == "REVIEWING":
-        negotiating_hint = (
-            "\n【审查验收模式（只读）】当前处于 REVIEWING 阶段，请核查代码改动、检查回归风险并运行只读验证，不要修改业务源码；完成后给出明确验收结论。\n"
+    if can_write:
+        negotiating_hint += (
+            "\n【工作区可写模式已开启】系统已为你放行当前工作区读写、代码修改与测试执行权限（全阶段可用）。\n"
+            "若用户指令要求改代码、同步分支或跑测试，请直接动手执行，完成后用通俗语言简明汇报改了哪些文件及测试结果。\n"
+            "【Git 红线】严禁擅自执行 `git commit` 或 `git push`！所有改动保留在工作区，必须等待用户审查 Diff 并明确同意后方可提交。\n"
         )
     else:
-        negotiating_hint = "\n【只读群聊模式约束】当前处于只读阶段，请不要修改工作区文件，直接用纯文字回复。\n"
+        negotiating_hint += "\n【只读模式约束】用户已关闭写权限开关或未绑定工作区，请不要修改本地文件，直接用纯文字回复。\n"
+
+    commander_hint = ""
+    if (detail.get("commander") or "").strip().lower() == agent.lower():
+        commander_hint = (
+            "\n【决策位（指挥官）硬性输出规范】你是本任务的决策位，用户依赖你直接拍板下一步。你每次回复末尾都**必须**附带：\n"
+            "1. **下一步做什么**：用 1 句话清晰说明现在该谁执行什么（若需用户点界面按钮如「批准/合并/回滚」也直接点明）；\n"
+            "2. **可直接粘贴的群聊指令**：单独用一个 ```text 代码块输出一条完整指令（必须以 `@gpt` / `@gemini` / `@claude` 开头，写清要改什么与验收要求），让用户一键填入或复制发送给对方，绝不要只给抽象步骤。\n"
+        )
+
+    role_line = (
+        f"当前分工：指挥官={detail.get('commander') or '待定'} | "
+        f"实施者={detail.get('implementer') or '待定'} | "
+        f"审查者={detail.get('reviewer') or '待定'}"
+    )
 
     return (
         f"你现在是 AI-Manage 多 AI 联合群聊中的成员 `{agent.upper()}`（同群成员还有 Gemini、Claude、GPT/Codex 和用户）。\n"
         f"任务 #{detail['id']}：{detail['title']}\n"
-        f"任务状态：{detail['status']} | 工作区：{detail['workspace_path'] or '未绑定（纯讨论）'}\n"
+        f"任务状态：{detail['status']} | {role_line} | 工作区：{detail['workspace_path'] or '未绑定（纯讨论）'}\n"
         f"原始需求：{detail['description']}\n"
         f"近期群聊记录：\n{history_text}\n\n"
         f"用户刚刚在群里说：{latest_user_msg}\n"
         f"要求：用简体中文直接、简洁、专业地回应（纯讨论控制在 300 字以内；实施编码汇报可按需简明列出改动与测试结果）。"
         f"{negotiating_hint}"
+        f"{commander_hint}"
     )
 
 
@@ -498,8 +512,11 @@ def _call_claude_cli(
     readonly: bool,
     model: str = "",
     effort: str = "",
+    session_id: str = "",
 ) -> tuple[bool, str]:
     cmd = [binary, "-p", "--output-format", "stream-json", "--verbose"]
+    if session_id:
+        cmd.extend(["--resume", session_id])
     if model:
         cmd.extend(["--model", model])
     if effort:
@@ -552,6 +569,9 @@ def _call_claude_cli(
                 continue
 
             etype = ev.get("type", "")
+            sid = ev.get("session_id")
+            if isinstance(sid, str) and sid.strip():
+                db.save_agent_session(task_id, "claude", sid.strip())
             if etype == "assistant":
                 msg = ev.get("message") or {}
                 for blk in msg.get("content") or []:
@@ -598,19 +618,28 @@ def _call_codex_cli(
     readonly: bool,
     model: str = "",
     effort: str = "",
+    session_id: str = "",
 ) -> tuple[bool, str]:
     tmp_out = Path(tempfile.gettempdir()) / f"codex_reply_{os.getpid()}_{threading.get_ident()}.txt"
     try:
-        cmd = [binary, "exec", "--json", "--skip-git-repo-check", "-o", str(tmp_out)]
-        if model:
-            cmd.extend(["-m", model])
-        if effort:
-            cmd.extend(["-c", f'model_reasoning_effort="{effort}"'])
-        if readonly:
-            cmd.extend(["--sandbox", "read-only"])
+        if session_id:
+            cmd = [binary, "exec", "resume", "--json", "--skip-git-repo-check", "-o", str(tmp_out)]
+            if model:
+                cmd.extend(["-m", model])
+            if effort:
+                cmd.extend(["-c", f'model_reasoning_effort="{effort}"'])
+            cmd.extend([session_id, "-"])
         else:
-            cmd.append("--approve-for-me")
-        cmd.append("-")
+            cmd = [binary, "exec", "--json", "--skip-git-repo-check", "-o", str(tmp_out)]
+            if model:
+                cmd.extend(["-m", model])
+            if effort:
+                cmd.extend(["-c", f'model_reasoning_effort="{effort}"'])
+            if readonly:
+                cmd.extend(["--sandbox", "read-only"])
+            else:
+                cmd.append("--approve-for-me")
+            cmd.append("-")
 
         proc = subprocess.Popen(
             cmd,
@@ -651,6 +680,8 @@ def _call_codex_cli(
                     continue
 
                 etype = ev.get("type", "")
+                if etype == "thread.started" and isinstance(ev.get("thread_id"), str):
+                    db.save_agent_session(task_id, "gpt", ev["thread_id"].strip())
                 item = ev.get("item") or {}
                 itype = item.get("type", "")
                 if etype == "turn.started":
@@ -705,6 +736,7 @@ def _call_gemini_backend(
     timeout: int,
     readonly: bool = True,
     model_tier: str = "standard",
+    session_id: str = "",
 ) -> tuple[bool, str]:
     if info["mode"] == "cli" and info["path"]:
         bin_path = info["path"]
@@ -712,6 +744,8 @@ def _call_gemini_backend(
         if is_agy:
             effort = cli_cfg.get("gemini_effort") or {"fast": "low", "standard": "medium", "deep": "high"}.get(model_tier, "low")
             cmd = [bin_path, "-p", prompt, "--output-format", "stream-json", "--effort", effort]
+            if session_id:
+                cmd.extend(["--resume", session_id])
             if readonly:
                 cmd.append("--disable-slash-commands")
             else:
@@ -756,6 +790,9 @@ def _call_gemini_backend(
                     continue
 
                 etype = str(ev.get("type") or ev.get("event") or "").lower()
+                cid = ev.get("conversation_id") or (ev.get("result") or {}).get("conversation_id") if isinstance(ev.get("result"), dict) else ev.get("conversation_id")
+                if isinstance(cid, str) and cid.strip():
+                    db.save_agent_session(task_id, "gemini", cid.strip())
                 if etype == "step_update" and isinstance(ev.get("step_update"), dict):
                     su = ev["step_update"]
                     stype = str(su.get("step_type") or "").lower()
@@ -846,13 +883,20 @@ def _run_single_agent(task_id: int, agent: str, latest_user_msg: str) -> None:
         proxy_url = net_guard.resolve_proxy_url()
         env = net_guard.apply_proxy_env(proxy_url)
         env["CODEX_HOME"] = str(resolve_codex_home())
+        wt_path = (detail.get("worktree_path") or "").strip()
+        has_wt = bool(wt_path and Path(wt_path).is_dir())
         has_ws = bool(detail["workspace_path"] and Path(detail["workspace_path"]).is_dir())
-        cwd = detail["workspace_path"] if has_ws else str(db.get_agent_task_dir(agent, task_id))
-        can_write = (detail["status"] == "IMPLEMENTING") and has_ws and cli_cfg.get("allow_workspace_write", True)
+        cwd = wt_path if has_wt else (detail["workspace_path"] if has_ws else str(db.get_agent_task_dir(agent, task_id)))
+        can_write = (has_wt or has_ws) and cli_cfg.get("allow_workspace_write", True)
         readonly = not can_write
         if can_write or detail["status"] in ("NEGOTIATING", "PLANNING", "IMPLEMENTING", "REVIEWING", "DIAGNOSIS", "TESTING"):
             timeout = max(timeout, 600)
         prompt = _build_group_prompt(detail, agent, latest_user_msg, can_write=can_write)
+        if has_wt:
+            prompt += f"\n【隔离 Worktree 已绑定】当前运行目录已自动锁定为专属 Worktree：`{wt_path}`（三家 AI 共享此隔离目录，互不污染主分支）。\n"
+
+        use_resume = bool(cli_cfg.get("enable_session_resume", True))
+        session_id = db.get_agent_sessions(task_id).get(agent, "") if use_resume else ""
 
         _activity_start(
             task_id,
@@ -860,35 +904,31 @@ def _run_single_agent(task_id: int, agent: str, latest_user_msg: str) -> None:
             cli_cfg.get(f"{agent}_model", ""),
             cli_cfg.get(f"{agent}_effort", ""),
         )
-        _activity_event(
-            task_id,
-            agent,
-            "perm",
-            "✏️ 已启用工作区可写模式（实施阶段）" if can_write else "🔒 当前为只读安全模式",
-        )
+        mode_note = "✏️ 工作区可写（全阶段）" if can_write else "🔒 只读安全模式"
+        wt_note = f" · 🌳 Worktree" if has_wt else ""
+        sess_note = f" · 🔗 续接会话" if session_id else " · 🆕 新会话"
+        _activity_event(task_id, agent, "perm", f"{mode_note}{wt_note}{sess_note}")
 
-        if agent == "claude":
-            if not info["available"]:
-                _activity_finish(task_id, agent, False, "未找到 claude.EXE")
-                db.post_message(task_id, "system", "⚠️ 未找到 `claude.EXE`，请在右侧使用 MCP 口令联动 Claude。")
-                return
-            ok, reply = _call_claude_cli(
-                task_id, info["path"], prompt, cwd, env, timeout, readonly,
-                model=cli_cfg.get("claude_model", ""),
-                effort=cli_cfg.get("claude_effort", ""),
-            )
-        elif agent == "gpt":
-            if not info["available"]:
-                _activity_finish(task_id, agent, False, "未找到 codex.exe")
-                db.post_message(task_id, "system", "⚠️ 未找到 `codex.exe`，请在右侧使用 MCP 口令联动 GPT/Codex。")
-                return
-            ok, reply = _call_codex_cli(
-                task_id, info["path"], prompt, cwd, env, timeout, readonly,
-                model=cli_cfg.get("gpt_model", ""),
-                effort=cli_cfg.get("gpt_effort", ""),
-            )
-        else:
-            ok, reply = _call_gemini_backend(
+        def _invoke(sid: str) -> tuple[bool, str]:
+            if agent == "claude":
+                if not info["available"]:
+                    return False, "NO_CLAUDE"
+                return _call_claude_cli(
+                    task_id, info["path"], prompt, cwd, env, timeout, readonly,
+                    model=cli_cfg.get("claude_model", ""),
+                    effort=cli_cfg.get("claude_effort", ""),
+                    session_id=sid,
+                )
+            if agent == "gpt":
+                if not info["available"]:
+                    return False, "NO_GPT"
+                return _call_codex_cli(
+                    task_id, info["path"], prompt, cwd, env, timeout, readonly,
+                    model=cli_cfg.get("gpt_model", ""),
+                    effort=cli_cfg.get("gpt_effort", ""),
+                    session_id=sid,
+                )
+            return _call_gemini_backend(
                 task_id,
                 info,
                 cli_cfg,
@@ -899,7 +939,27 @@ def _run_single_agent(task_id: int, agent: str, latest_user_msg: str) -> None:
                 timeout,
                 readonly=readonly,
                 model_tier=detail.get("model_tier", "standard"),
+                session_id=sid,
             )
+
+        ok, reply = _invoke(session_id)
+        if reply == "NO_CLAUDE":
+            _activity_finish(task_id, agent, False, "未找到 claude.EXE")
+            db.post_message(task_id, "system", "⚠️ 未找到 `claude.EXE`，请在右侧使用 MCP 口令联动 Claude。")
+            return
+        if reply == "NO_GPT":
+            _activity_finish(task_id, agent, False, "未找到 codex.exe")
+            db.post_message(task_id, "system", "⚠️ 未找到 `codex.exe`，请在右侧使用 MCP 口令联动 GPT/Codex。")
+            return
+
+        # If resuming a stale/expired session failed, clear it and cleanly retry once with a fresh session
+        if not ok and session_id and not _looks_like_quota_error(reply):
+            with _LOCK:
+                was_k = (task_id, agent) in _KILLED_KEYS
+            if not was_k:
+                db.clear_agent_sessions(task_id, agent)
+                _activity_event(task_id, agent, "perm", "🔄 原生会话已过期，自动切回新会话执行...")
+                ok, reply = _invoke("")
 
         with _LOCK:
             was_killed = (task_id, agent) in _KILLED_KEYS
@@ -1078,3 +1138,97 @@ def dispatch_council_discussion(task_id: int, topic: str = "", rounds: int = 2) 
 
     threading.Thread(target=_orchestrate, name=f"discuss-t{task_id}", daemon=True).start()
     return {"started": True, "rounds": rounds, "targets": targets}
+
+
+def dispatch_test_feedback_loop(
+    task_id: int,
+    test_cmd: str = "",
+    auto_fix: bool = True,
+    max_rounds: int = 2,
+) -> dict[str, Any]:
+    """
+    Runs a test command in the task's bound worktree (or workspace).
+    If tests fail and auto_fix=True, automatically feeds the failure output back to
+    the implementer AI and re-runs tests, strictly capped at max_rounds (default 2).
+    """
+    detail = db.get_task_detail(task_id)
+    wt = (detail.get("worktree_path") or "").strip()
+    ws = (detail.get("workspace_path") or "").strip()
+    cwd = wt if (wt and Path(wt).is_dir()) else (ws if (ws and Path(ws).is_dir()) else "")
+    if not cwd:
+        return {"started": False, "message": "当前任务未绑定有效工作区目录，无法运行测试"}
+
+    cmd_str = (test_cmd or detail.get("test_cmd") or "").strip()
+    if not cmd_str:
+        # Auto-detect common Python test entrypoints
+        if (Path(cwd) / "tests" / "test_e2e.py").is_file():
+            cmd_str = f'"{sys.executable}" -X utf8 tests/test_e2e.py'
+        elif (Path(cwd) / "tests").is_dir():
+            cmd_str = f'"{sys.executable}" -X utf8 -m unittest discover -s tests'
+        else:
+            return {"started": False, "message": "未配置测试命令，请先输入要运行的测试命令（例如 pytest 或 python -m unittest）"}
+
+    max_rounds = max(1, min(3, int(max_rounds)))
+    target_agent = detail.get("implementer") or "gpt"
+
+    def _run_loop() -> None:
+        db.post_message(
+            task_id,
+            "system",
+            f"🧪 **自动测试闭环启动**（目录：`{cwd}`，命令：`{cmd_str}`，失败自动回灌：`{'开（最多 ' + str(max_rounds) + ' 轮）' if auto_fix else '关'}`）",
+        )
+        for rd in range(1, max_rounds + 2):
+            try:
+                res = subprocess.run(
+                    cmd_str,
+                    cwd=cwd,
+                    shell=True,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=180,
+                )
+                combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+                tail = "\n".join(combined.splitlines()[-35:])[:2400]
+                if res.returncode == 0:
+                    db.post_message(
+                        task_id,
+                        "system",
+                        f"✅ **第 {rd} 轮自动测试全部通过**（退出码 0）：\n```text\n{tail or 'OK'}\n```",
+                    )
+                    return
+                db.post_message(
+                    task_id,
+                    "system",
+                    f"❌ **第 {rd} 轮自动测试失败**（退出码 {res.returncode}）：\n```text\n{tail or '(无输出)'}\n```",
+                )
+            except subprocess.TimeoutExpired:
+                db.post_message(task_id, "system", f"⌛ 第 {rd} 轮测试运行超过 180 秒已中止。")
+                return
+            except Exception as exc:
+                db.post_message(task_id, "system", f"⚠️ 运行测试异常：{exc}")
+                return
+
+            if not auto_fix or rd > max_rounds:
+                if auto_fix:
+                    db.post_message(task_id, "system", f"🛑 已达最大自动回灌修复轮次（{max_rounds} 轮），停止自动循环以保护额度，请人工介入查看。")
+                return
+
+            db.post_message(
+                task_id,
+                "system",
+                f"🔁 **自动回灌第 {rd}/{max_rounds} 轮**：正在将失败日志喂给实施者 `{target_agent.upper()}` 定向修复...",
+            )
+            fix_prompt = (
+                f"【自动测试失败回灌 · 第 {rd}/{max_rounds} 轮】\n"
+                f"在工作目录 `{cwd}` 运行 `{cmd_str}` 失败（退出码 {res.returncode}），报错日志如下：\n"
+                f"```text\n{tail}\n```\n"
+                f"请直接定位根因并修复代码（严禁擅自 git commit/push），修完后简明汇报改了哪里。"
+            )
+            with _LOCK:
+                _ACTIVE_RUNS.setdefault(task_id, set()).add(target_agent)
+            _run_single_agent(task_id, target_agent, fix_prompt)
+
+    threading.Thread(target=_run_loop, name=f"testloop-t{task_id}", daemon=True).start()
+    return {"started": True, "test_cmd": cmd_str, "target_agent": target_agent, "max_rounds": max_rounds}

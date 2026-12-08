@@ -306,6 +306,9 @@ def init_db(db_path: Path = DB_PATH) -> None:
             ("current_stage_idx", "ALTER TABLE tasks ADD COLUMN current_stage_idx INTEGER NOT NULL DEFAULT 0"),
             ("critique_round", "ALTER TABLE tasks ADD COLUMN critique_round INTEGER NOT NULL DEFAULT 0"),
             ("archived", "ALTER TABLE tasks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"),
+            ("worktree_path", "ALTER TABLE tasks ADD COLUMN worktree_path TEXT NOT NULL DEFAULT ''"),
+            ("sessions_json", "ALTER TABLE tasks ADD COLUMN sessions_json TEXT NOT NULL DEFAULT '{}'"),
+            ("test_cmd", "ALTER TABLE tasks ADD COLUMN test_cmd TEXT NOT NULL DEFAULT ''"),
         ]
         for col_name, sql in migrations:
             if col_name not in cols:
@@ -672,6 +675,132 @@ def finalize_roles(
     return get_task_detail(task_id, db_path=db_path)
 
 
+def bind_task_worktree(task_id: int, agent: str = "task", db_path: Path = DB_PATH) -> tuple[bool, str, str]:
+    init_db(db_path)
+    detail = get_task_detail(task_id, db_path=db_path)
+    ws = (detail.get("workspace_path") or "").strip()
+    if not ws:
+        return False, "", "当前任务未绑定工作区目录"
+    ok, wt_dir, msg = git_ops.create_task_worktree(ws, task_id, agent=agent)
+    if not ok:
+        return False, "", msg
+    br = git_ops.get_current_branch(wt_dir) or f"ai-wt/t{task_id}-{agent}"
+    with get_conn(db_path) as conn:
+        conn.execute(
+            "UPDATE tasks SET worktree_path = ?, git_branch = ?, updated_at = ? WHERE id = ?",
+            (wt_dir, br, now_str(), task_id),
+        )
+        add_message(conn, task_id, "system", f"🌳 **任务 Worktree 已绑定**：{msg}（后续三家 AI 将自动在该目录协同工作）", "status_change")
+    return True, wt_dir, msg
+
+
+def get_agent_sessions(task_id: int, db_path: Path = DB_PATH) -> dict[str, str]:
+    init_db(db_path)
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT sessions_json FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if not row or not row["sessions_json"]:
+            return {}
+        try:
+            data = json.loads(row["sessions_json"])
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+
+def save_agent_session(task_id: int, agent: str, session_id: str, db_path: Path = DB_PATH) -> None:
+    if not session_id:
+        return
+    init_db(db_path)
+    ag = normalize_agent(agent)
+    sessions = get_agent_sessions(task_id, db_path=db_path)
+    if sessions.get(ag) == session_id:
+        return
+    sessions[ag] = session_id
+    with get_conn(db_path) as conn:
+        conn.execute(
+            "UPDATE tasks SET sessions_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(sessions, ensure_ascii=False), now_str(), task_id),
+        )
+
+
+def clear_agent_sessions(task_id: int, agent: str = "", db_path: Path = DB_PATH) -> dict[str, str]:
+    init_db(db_path)
+    sessions = get_agent_sessions(task_id, db_path=db_path)
+    if agent:
+        sessions.pop(normalize_agent(agent), None)
+    else:
+        sessions = {}
+    with get_conn(db_path) as conn:
+        conn.execute(
+            "UPDATE tasks SET sessions_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(sessions, ensure_ascii=False), now_str(), task_id),
+        )
+    return sessions
+
+
+def set_task_test_cmd(task_id: int, test_cmd: str, db_path: Path = DB_PATH) -> dict[str, Any]:
+    init_db(db_path)
+    with get_conn(db_path) as conn:
+        conn.execute(
+            "UPDATE tasks SET test_cmd = ?, updated_at = ? WHERE id = ?",
+            ((test_cmd or "").strip(), now_str(), task_id),
+        )
+    return get_task_detail(task_id, db_path=db_path)
+
+
+def set_task_status(
+    task_id: int,
+    status: str,
+    note: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    init_db(db_path)
+    allowed = ("NEGOTIATING", "AWAITING_APPROVAL", "PLANNING", "IMPLEMENTING", "REVIEWING", "DONE")
+    st = (status or "").strip().upper()
+    if st not in allowed:
+        raise ValueError(f"不支持的任务状态: {status}")
+    detail = get_task_detail(task_id, db_path=db_path)
+    stages = list(detail.get("stages") or [])
+    stage_idx = detail.get("current_stage_idx", 0)
+    for idx, s in enumerate(stages):
+        if s.get("name") == st:
+            stage_idx = idx
+            s["status"] = "active"
+        elif st == "DONE":
+            s["status"] = "done"
+        elif s.get("status") == "active" and s.get("name") != st:
+            s["status"] = "pending" if st == "IMPLEMENTING" else "done"
+    assignee = detail.get("current_assignee") or ""
+    if st == "IMPLEMENTING":
+        assignee = detail.get("implementer") or "gpt"
+    elif st == "REVIEWING":
+        assignee = detail.get("reviewer") or "gemini"
+    elif st == "PLANNING":
+        assignee = detail.get("commander") or "claude"
+    elif st in ("AWAITING_APPROVAL", "DONE"):
+        assignee = "user"
+    ts = now_str()
+    perm_hint = "✏️ 已解锁工作区可写权限" if st == "IMPLEMENTING" else "🔒 当前为只读安全模式"
+    extra = f"（{note}）" if note else ""
+    with get_conn(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE tasks
+            SET status = ?, current_assignee = ?, current_stage_idx = ?, stages_json = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (st, assignee, stage_idx, json.dumps(stages, ensure_ascii=False), ts, task_id),
+        )
+        add_message(
+            conn,
+            task_id,
+            "system",
+            f"🔄 **用户手动切换阶段**：`{detail['status']}` ➔ `{st}`（{perm_hint}）{extra}",
+            "status_change",
+        )
+    return get_task_detail(task_id, db_path=db_path)
+
+
 def approve_task(
     task_id: int,
     commander: str = "",
@@ -688,14 +817,21 @@ def approve_task(
     f_rev = normalize_agent(reviewer) if reviewer else (detail["reviewer"] or "gpt")
 
     git_branch = detail["git_branch"] or ""
+    worktree_path = detail.get("worktree_path") or ""
     git_note = ""
-    if detail["use_git_branch"] and detail["workspace_path"] and not git_branch:
-        ok, br, msg = git_ops.create_task_branch(detail["workspace_path"], task_id, detail["title"])
-        if ok:
-            git_branch = br
-            git_note = f"\n🌿 {msg}"
+    if detail["use_git_branch"] and detail["workspace_path"] and not worktree_path:
+        ok_wt, wt_dir, wt_msg = git_ops.create_task_worktree(detail["workspace_path"], task_id, agent="task")
+        if ok_wt:
+            worktree_path = wt_dir
+            git_branch = f"ai-wt/t{task_id}-task"
+            git_note = f"\n🌳 {wt_msg}（所有 AI 将自动在该隔离 Worktree 中接力，不污染主分支）"
         else:
-            git_note = f"\n⚠️ Git 分支提示：{msg}"
+            ok, br, msg = git_ops.create_task_branch(detail["workspace_path"], task_id, detail["title"])
+            if ok:
+                git_branch = br
+                git_note = f"\n🌿 {msg}"
+            else:
+                git_note = f"\n⚠️ Git 分支提示：{msg}"
 
     stages = _sync_stage_assignees(detail["stages"], f_cmd, f_imp, f_rev)
     stage = "PLANNING" if start_stage.upper() == "PLANNING" else "IMPLEMENTING"
@@ -718,11 +854,11 @@ def approve_task(
             """
             UPDATE tasks
             SET commander = ?, implementer = ?, reviewer = ?, status = ?,
-                current_assignee = ?, git_branch = ?, stages_json = ?, current_stage_idx = ?,
+                current_assignee = ?, git_branch = ?, worktree_path = ?, stages_json = ?, current_stage_idx = ?,
                 last_heartbeat_at = ?, updated_at = ?
             WHERE id = ?
             """,
-            (f_cmd, f_imp, f_rev, stage, assignee, git_branch, json.dumps(stages, ensure_ascii=False), stage_idx, ts, ts, task_id),
+            (f_cmd, f_imp, f_rev, stage, assignee, git_branch, worktree_path, json.dumps(stages, ensure_ascii=False), stage_idx, ts, ts, task_id),
         )
         add_message(
             conn,

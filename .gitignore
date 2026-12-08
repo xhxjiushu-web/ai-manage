@@ -15,6 +15,9 @@ gpt/task_*
 result/task_*
 result/exports/
 
+# Isolated Git worktrees created per task
+.ai-worktrees/
+
 # Python cache
 __pycache__/
 *.pyc
