@@ -1,66 +1,104 @@
-# AI-Manage v4.5：零依赖多 AI 自主协商与协同指挥中枢
+<div align="center">
 
-面向 **Gemini (Antigravity / Gemini CLI)**、**Claude (Claude Code)**、**GPT / Codex (Codex CLI)** 的本地多智能体协同工作台。
-纯 **Python 3.10+ 标准库**实现（无需 `pip install`、无需 Node.js、无需 Docker，直接复用你本机已登录的三家官方 CLI，**0 封号风险、0 额外 API 费用**）。
+# ⚡ AI-Manage v4.5
 
----
+**Zero-Dependency Local Multi-AI Coding Orchestrator for Gemini, Claude & GPT/Codex**  
+**纯 Python 零依赖 · 本地多 AI 自主协商、协同编码与可视化指挥中枢**
 
-## 核心特性
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(Stdlib%20Only)-22c55e)](#)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-5e6ad2)](#)
+[![MCP Ready](https://img.shields.io/badge/MCP-Stdio%20Server-f97316)](#)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-1. **三 AI 自协商分工（Council Voting）**：发布任务后，三家 AI 独立分析并互相点评收敛，投票推选 👑指挥官 / 🛠️实施者 / 🔍审查者，支持面板三列并排对比与决策位一键「🚀 填入输入框」指令。
-2. **任务级自动 Git Worktree 强绑定**：批准任务或点击「🌳 绑定任务Worktree」后，三家 AI 自动共享同一 `.ai-worktrees/t<id>-task` 隔离目录，零主分支污染；支持彩色 Diff 审阅、打回修改、一键合并与一键回滚。
-3. **三家 CLI 原生会话续接（`--resume`）**：自动持久化 Claude / Codex / Gemini 原生会话 ID，后续轮次直接续接上下文提速，旧会话过期自动无感回退新会话。
-4. **测试失败自动回灌闭环（最多 2 轮防烧额度）**：一键运行测试命令，失败自动将尾部报错日志喂给实施者定向修复并重测，封顶 2 轮防死循环。
-5. **Linear / Raycast 风格多级极简界面**：
-   - 左侧 60px 一级图标导航栏：**💬 指挥室 / 📋 看板 / 🎨 代码 / 📊 大白话任务汇报 / 🧭 智能选型推荐 / ⚙️ 引擎 / 🩺 自检**；
-   - 按 `Ctrl+K` 打开快捷命令面板，直达任意视图与操作；
-   - **🧭 智能任务评估与分流推荐**：输入任意任务即可客观评估是否适合在 AI-Manage 里做，若超出本地 CLI 舒适区（如百万行 Monorepo、云端一键上线 MVP、AWS 云架构等），诚实推荐转去对应的专业软件与模型。
-6. **四层防卡死、安全护栏与中途纠偏**：
-   - 全阶段默认 **600 秒（10 分钟）**单轮硬超时自动中止，**绝不自动重试**；
-   - 运行中的实时活动卡片支持 **「🔀 中途纠偏」**（立即终止当前思路并按新方向转向），配合危险命令红线护栏；
-   - 任务静默 **10 分钟**顶栏温和提醒（0 Token 消耗）；
-   - 文件锁 TTL 自动过期 + 一键强制解锁 + 顶栏 **「⏹️ 急停」** + 可选代理断网熔断 + **「🔄 重启」** 0.3 秒热重启。
-7. **v4.5 工程级增强**：
-   - **轻量 AST 仓库地图（Repo-Map）**：首轮自动注入项目类/函数符号索引（纯标准库 `ast` + 正则），显著省 Token 降幻觉；
-   - **GitHub Issue 导入 & PR 草稿生成**：贴链接一键建任务，代码 Diff 页一键生成结构化 PR Markdown 草稿；
-   - **AI 质量与效率回溯评测**：统计三家各自最常胜任角色、阶段交付数、审查一次通过率与限流次数。
+*Orchestrate your own **official Gemini (`agy`/`gemini`), Claude (`claude`), and GPT (`codex`) CLIs** in one Linear-style desktop command center — with **0 extra API fees**, **auto Git Worktree isolation**, **AST Repo-Map**, **native `--resume` sessions**, **colored Diff review**, and **human-in-the-loop approval gates**.*
+
+[核心亮点](#-核心亮点) · [界面预览](#-界面预览) · [3分钟上手](#-3-分钟快速上手) · [横向对比](#-为什么做-ai-manage横向客观对比) · [English Quick Start](#-english-quick-start)
+
+</div>
 
 ---
 
-## 任何人 3 分钟配置到自己电脑（Windows / macOS / Linux）
+## 📸 界面预览
 
-### 第一步：准备基础环境
-1. 安装 **Python 3.10+**（Windows 安装时请勾选 `Add Python to PATH`）和 **Git**。
-2. 在你本机安装并登录你拥有的官方 CLI（**不必三家都装齐，装了哪几家就自动启用哪几家**）：
-   - **Claude**：安装官方 Claude Code CLI（`claude` 命令可用并已登录）
-   - **GPT / Codex**：安装官方 Codex CLI 或 VS Code Codex 插件（`codex` 命令可用并已登录）
-   - **Gemini**：安装 Antigravity CLI（`agy`）或 Gemini CLI（`gemini`），或在界面「⚙️ 引擎」填入 Gemini API Key
+### 1. 联合指挥室（三家官方 CLI 并发 + 实时活动卡片 + 一键指令填入）
+![AI-Manage Command Center](docs/screenshots/command-center.jpg)
 
-### 第二步：克隆项目到本地
+### 2. 大白话「📊 任务汇报」（三家分工进展一目了然 + 里程碑时间线）
+![AI-Manage Task Report](docs/screenshots/task-report.jpg)
+
+### 3. 多任务 5 列看板（协商中 / 待批准 / 实施中 / 审查中 / 已完成）
+![AI-Manage Kanban Board](docs/screenshots/kanban.jpg)
+
+---
+
+## ✨ 核心亮点
+
+- **零额外 API 费用 · 0 封号风险**：不抓包、不窃取 Cookie、不逆向协议；直接调用你本机已登录的官方 CLI（`claude`、`codex`、`agy`/`gemini`），完全复用个人已有订阅。
+- **零外部依赖 · 开箱即用**：纯 Python 3.10+ 标准库 + SQLite WAL + 原生 HTML/JS，**不需要 Docker、不需要 Node.js、不需要 `pip install`**。
+- **三 AI 同群互评 + 角色投票（Council Voting）**：自动两轮研讨（独立发言 ➔ 互相点评挑刺），投票推选 👑指挥官 / 🛠️实施者 / 🔍审查者；决策位发言自动给出以 `@目标AI` 开头的可执行指令，支持前端 **「🚀 填入输入框」** 一键转发。
+- **任务级自动 Git Worktree 强绑定**：批准任务或点「🌳 绑定任务Worktree」后，三家 AI 自动共享同一 `.ai-worktrees/t<id>-task` 隔离目录，零主分支污染；支持红删绿增彩色 Diff 审阅、打回修改、一键合并与一键回滚。
+- **轻量 AST 仓库地图（Repo-Map）+ 原生会话续接（`--resume`）**：首轮自动注入项目类/函数符号地图减少重复读文件，后续轮次自动续接三家 CLI 原生会话 ID（过期自动无感回退新会话）。
+- **测试失败自动回灌闭环（最多 2 轮防烧额度）**：一键运行测试，失败自动将尾部报错喂给实施者定向修复并重测，严格封顶 2 轮防死循环。
+- **Linear / Raycast 风格多级极简工作台**：左侧 60px 一级图标导航栏（指挥室 / 看板 / 代码 / 汇报 / 🧭 智能选型推荐 / 引擎 / 自检）+ `Ctrl+K` 全局快捷命令面板。
+- **四层防卡死与容错保护**：
+  1. 全阶段默认 **600 秒（10 分钟）**单轮硬超时自动中止，**绝不自动重试**；
+  2. 运行中的实时活动卡片支持 **「🔀 中途纠偏」**，顶栏支持 **「⏹️ 急停」** 瞬间终止子进程树；
+  3. 任务静默 **10 分钟**顶栏温和提醒（0 Token 消耗）+ 文件锁 TTL 自动过期；
+  4. 可选**代理断网防直连熔断** + 顶栏 **「🔄 重启」** 0.3 秒热重启。
+- **GitHub Issue / PR 联动 + 质量回溯评测**：粘贴公开 GitHub Issue 链接一键建任务，验收后一键生成结构化 PR Markdown 草稿；基于真实历史任务统计三家一次通过率、交付数与本地 5h/7d Token 预算余量。
+
+---
+
+## 🏗️ 协同架构
+
+```mermaid
+flowchart LR
+    U["用户（人类审批与拍板）"] --> UI["Linear 风格多级 Web 指挥台 (127.0.0.1:8765)"]
+    UI --> API["web_server.py (纯 Python 标准库)"]
+    API --> DB["SQLite WAL 状态引擎 & 文件锁"]
+    API --> WT["Git Worktree 隔离层 (.ai-worktrees/)"]
+    API --> RM["AST Repo-Map 符号索引"]
+    API --> CLI["cli_runner.py 流式调度 + --resume"]
+    CLI --> G["🔵 Gemini (agy/gemini CLI)"]
+    CLI --> C["🟠 Claude (claude CLI)"]
+    CLI --> P["🟢 GPT (codex CLI)"]
+    G & C & P <--> MCP["mcp_server.py (本地 stdio MCP)"]
+    MCP <--> DB
+```
+
+---
+
+## 🚀 3 分钟快速上手
+
+### 1. 环境准备
+- **Python 3.10+**（Windows 安装时请勾选 `Add Python to PATH`）和 **Git**；
+- 在本机安装并登录你拥有的官方 CLI（**不必三家都装齐，装了哪几家就自动启用哪几家**）：
+  - Claude Code CLI（`claude`）
+  - Codex CLI / VS Code Codex（`codex`）
+  - Antigravity CLI（`agy`）或 Gemini CLI（`gemini`），或在「⚙️ 引擎」填入 Gemini API Key
+
+### 2. 克隆与一键注册 MCP
 ```bash
 git clone https://github.com/xhxjiushu-web/ai-manage.git
 cd ai-manage
-```
 
-### 第三步：一键自动配置 MCP（可选，推荐）
-运行根目录自带的通用安装脚本，会自动探测你本机的 Python 路径和当前目录，把 `ai-manage` MCP 注册到 Antigravity / Claude Code / Codex（无损保留你原有配置）：
-```bash
+# 可选（推荐）：自动探测本机 Python 与目录，无损注册 MCP 到 Antigravity / Claude / Codex
 python setup_mcp.py
 ```
-> 也可以启动后点左侧 **「🩺 自检」**，直接复制系统为你本机动态生成的 MCP JSON 配置片段手动粘贴。
 
-### 第四步：启动指挥部
-- **Windows 用户**：直接双击根目录的 **`启动AI协同中枢.bat`**（会自动查找本机 Python 并弹出独立桌面应用窗口）。
-- **macOS / Linux 用户**：在终端运行：
+### 3. 启动指挥部
+- **Windows**：直接双击根目录的 **`启动AI协同中枢.bat`**（自动弹出独立无地址栏桌面窗口）。
+- **macOS / Linux**：
   ```bash
   python3 -X utf8 web_server.py
   ```
   浏览器自动打开 `http://127.0.0.1:8765`。
 
-### 第五步：代理配置（按需）
-首次启动会自动从 `config/config.example.json` 生成本机专属的 `config/config.json`（已被 `.gitignore` 忽略，不会泄露个人配置）：
-- 默认开启 `auto_detect_system_proxy: true`（自动跟随系统代理），且 `enforce_proxy_only: false`（无代理直连环境也能开箱即用）。
-- 如果你使用特定本地代理端口（如 Clash `7890` 或 v2ray `10808`）并希望开启**断网防直连熔断**，编辑 `config/config.json`：
+### 4. 代理与安全配置（按需）
+首次启动会自动从 `config/config.example.json` 生成本机私有 `config/config.json`（已 `.gitignore`，不泄露个人配置）：
+- 默认 `auto_detect_system_proxy: true` 且 `enforce_proxy_only: false`，无论直连还是代理用户均可直接启动；
+- 如需开启**强制代理 + 断网熔断退出**，在 `config/config.json` 中设置：
   ```json
   "proxy": {
     "enforce_proxy_only": true,
@@ -71,7 +109,34 @@ python setup_mcp.py
 
 ---
 
-## 目录结构
+## ⚖️ 为什么做 AI-Manage？（横向客观对比）
+
+| 维度 | **AI-Manage v4.5** | **Cursor / Windsurf** | **OpenHands / Devin** | **Vibe Kanban / Conductor** |
+| :--- | :---: | :---: | :---: | :---: |
+| **复用三家个人订阅（0 额外 API 费）** | ✅ 原生官方 CLI | ❌ 订阅+超额按量 | ❌ API Key / 高价云费 | ✅ 支持官方 CLI |
+| **三家异构 AI 同群互评 + 角色投票** | ✅ 独创核心 | ❌ 单 AI 对话 | ❌ 单 Agent 架构 | ❌ 单卡单 AI |
+| **零依赖部署（无 Docker / Node.js）** | ✅ 纯 Python 标准库 | ✅ 桌面安装包 | ❌ 强依赖 Docker/云端 | ❌ 需 Node/Mac 环境 |
+| **自动 Git Worktree 隔离 + 彩色 Diff** | ✅ 内置 | ⚠️ 需手动管理分支 | ✅ 容器隔离 | ✅ 内置 |
+| **逐行 Tab 补全 / 断点交互微调** | ⚠️ 非强项（建议配合 IDE） | ✅ 行业顶尖 | ❌ 非强项 | ⚠️ 需切回 IDE |
+
+> **客观定位**：AI-Manage 不是要替代 Cursor / VS Code，而是你的 **“多 AI 架构评审委员会 + 独立模块并行交付中枢”**。内置的 **「🧭 选型」** 窗口甚至会在任务超出本地 CLI 舒适区（如百万行 Monorepo、云端一键 MVP 等）时，诚实推荐你切到更合适的专业软件。
+
+---
+
+## 🌍 English Quick Start
+
+**AI-Manage** is a zero-dependency Python (3.10+) local command center that orchestrates **Gemini**, **Claude**, and **GPT/Codex** official CLIs together with Council Voting, automatic Git Worktree isolation, AST Repo-Map, native `--resume` session continuity, colored Diff review, and a Linear-style multi-level UI.
+
+```bash
+git clone https://github.com/xhxjiushu-web/ai-manage.git
+cd ai-manage
+python3 setup_mcp.py          # Optional: auto-register local stdio MCP server
+python3 -X utf8 web_server.py # Opens http://127.0.0.1:8765 (Windows: double-click 启动AI协同中枢.bat)
+```
+
+---
+
+## 📁 目录结构
 
 ```text
 ai-manage/
@@ -79,17 +144,16 @@ ai-manage/
 ├── gemini/              # Gemini 专属任务产出目录 (task_<id>/)
 ├── gpt/                 # GPT / Codex 专属任务产出目录 (task_<id>/)
 ├── result/              # 最终验收通过的汇总报告与归档
-├── core/                # 核心引擎 (db / cli_runner / git_ops / net_guard / token_monitor / diagnostics)
-├── static/              # 多级极简 Web 指挥台前端 (index.html)
+├── core/                # 核心引擎 (db / cli_runner / git_ops / repo_map / net_guard / token_monitor / diagnostics)
+├── static/              # Linear 风格多级极简前端 (index.html)
+├── docs/screenshots/    # 项目展示截图
 ├── config/              # 配置模板 (config.example.json) 与本机私有配置 (config.json)
 ├── skills/              # 三端协作规范技能 (ai-manage-coordinator/SKILL.md)
 ├── mcp_server.py        # 标准 stdio JSON-RPC 2.0 本地 MCP 服务器
 ├── web_server.py        # 本地 Web 指挥部服务器 (127.0.0.1:8765)
 ├── setup_mcp.py         # 跨平台一键 MCP 自动注册脚本
-└── 启动AI协同中枢.bat    # Windows 一键启动脚本（自动探测 Python 与路径）
+└── 启动AI协同中枢.bat    # Windows 一键启动脚本
 ```
 
-## 常见问题排查
-- **提示“未找到某家 CLI”**：确认对应 CLI 已加入系统 `PATH`（命令行输入 `claude --version` / `codex --version` / `agy --version` 能正常输出），或重启终端后再启动。
-- **想看三家 Token 消耗**：点顶栏「5h余量估算」胶囊即可打开本地原生日志统计与可校准预算条（纯本地解析日志，不抓包、不窃取 Cookie）。
-- **想撤回 AI 的代码改动**：在右侧栏点红色 **「一键回滚」**，即可丢弃隔离 Worktree 分支改动并完好切回主分支。
+## 📄 License
+[MIT](LICENSE)

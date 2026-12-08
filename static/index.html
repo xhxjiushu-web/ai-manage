@@ -756,7 +756,7 @@ async function loadTaskDetail(id) {
 function renderTask(t) {
   codeStore = [];
   document.getElementById('emptyState').style.display = 'none';
-  document.getElementById('taskView').style.display = 'flex';
+  if (!kanbanMode) document.getElementById('taskView').style.display = 'flex';
   document.getElementById('tTitle').textContent = `#${t.id} ${t.title}`;
   const stEl = document.getElementById('tStatus');
   stEl.className = `badge st-${t.status}`;
