@@ -201,6 +201,12 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json({"tasks": db.list_tasks(status=st, include_archived=inc_arch, query=q)})
             return
 
+        if path == "/api/search":
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = qs.get("q", [""])[0]
+            self._send_json({"results": diagnostics.search_all_messages(q)})
+            return
+
         m_files = re.fullmatch(r"/api/tasks/(\d+)/files", path)
         if m_files:
             self._send_json({"files": diagnostics.list_task_files(int(m_files.group(1)))})
@@ -351,13 +357,30 @@ class RequestHandler(BaseHTTPRequestHandler):
                 action = m.group(2)
                 if action == "message":
                     sender = body.get("sender", "user")
-                    detail = db.post_message(tid, sender, body["content"])
+                    atts = body.get("attachments") or []
+                    raw_content = body["content"]
+                    if atts:
+                        att_lines = "\n".join(
+                            f"- [{'🖼️ 截图' if a.get('is_image') else '📎 文件'}] `{a.get('path')}`"
+                            for a in atts if isinstance(a, dict) and a.get("path")
+                        )
+                        if att_lines:
+                            raw_content = f"{raw_content}\n\n**附带本地文件**：\n{att_lines}"
+                    detail = db.post_message(tid, sender, raw_content)
                     launched = []
                     if sender == "user" and body.get("trigger_auto_reply", True):
-                        launched = cli_runner.dispatch_group_reply(tid, body["content"])
+                        launched = cli_runner.dispatch_group_reply(tid, raw_content)
                     detail["launched"] = launched
                     detail["typing_agents"] = cli_runner.get_typing_agents(tid)
                     self._send_json(detail)
+                    return
+                if action == "upload":
+                    res = diagnostics.save_task_attachment(
+                        tid,
+                        filename=body.get("filename", "attachment.png"),
+                        content_b64=body.get("content_b64", ""),
+                    )
+                    self._send_json(res, 201)
                     return
                 if action == "finalize":
                     self._send_json(

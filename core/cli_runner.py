@@ -636,6 +636,15 @@ def _call_claude_cli(
     return True, badge + out
 
 
+def _extract_image_attachments(text: str) -> list[str]:
+    imgs: list[str] = []
+    for m in re.finditer(r"`([^`\r\n]+\.(?:png|jpg|jpeg|webp|gif|bmp))`", text or "", re.IGNORECASE):
+        p = Path(m.group(1).strip())
+        if p.is_file():
+            imgs.append(str(p))
+    return imgs[:4]
+
+
 def _call_codex_cli(
     task_id: int,
     binary: str,
@@ -647,6 +656,7 @@ def _call_codex_cli(
     model: str = "",
     effort: str = "",
     session_id: str = "",
+    image_paths: list[str] | None = None,
 ) -> tuple[bool, str]:
     tmp_out = Path(tempfile.gettempdir()) / f"codex_reply_{os.getpid()}_{threading.get_ident()}.txt"
     try:
@@ -659,6 +669,8 @@ def _call_codex_cli(
             cmd.extend([session_id, "-"])
         else:
             cmd = [binary, "exec", "--json", "--skip-git-repo-check", "-o", str(tmp_out)]
+            for img in (image_paths or []):
+                cmd.extend(["-i", img])
             if model:
                 cmd.extend(["-m", model])
             if effort:
@@ -954,11 +966,13 @@ def _run_single_agent(task_id: int, agent: str, latest_user_msg: str) -> None:
             if agent == "gpt":
                 if not info["available"]:
                     return False, "NO_GPT"
+                img_paths = _extract_image_attachments(latest_user_msg)
                 return _call_codex_cli(
                     task_id, info["path"], prompt, cwd, env, timeout, readonly,
                     model=cli_cfg.get("gpt_model", ""),
                     effort=cli_cfg.get("gpt_effort", ""),
-                    session_id=sid,
+                    session_id="" if img_paths else sid,
+                    image_paths=img_paths,
                 )
             return _call_gemini_backend(
                 task_id,

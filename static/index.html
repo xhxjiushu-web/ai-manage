@@ -268,12 +268,23 @@
       <div id="typingBar" style="display:none;padding:6px 14px;background:#0c2340;border-top:1px solid #0284c7;font-size:12px;color:#7dd3fc;"></div>
 
       <div class="composer" style="flex-direction:column;gap:8px;">
+        <div id="attChips" style="display:none;flex-wrap:wrap;gap:6px;"></div>
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-size:11.5px;color:var(--muted);">
-          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-            <span>点名（不点名则全员回应）：</span>
+          <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+            <span>点名：</span>
             <button class="sm" onclick="insertMention('@gemini ')">@gemini</button>
             <button class="sm" onclick="insertMention('@claude ')">@claude</button>
             <button class="sm" onclick="insertMention('@gpt ')">@gpt</button>
+            <input type="file" id="attFileInput" multiple style="display:none;" onchange="handleFilePick(this.files)" />
+            <button class="sm" onclick="document.getElementById('attFileInput').click()" title="上传截图或文件（也支持直接在输入框 Ctrl+V 粘贴截图）">📎 传图/文件</button>
+            <select id="tplQuickSel" style="padding:2px 6px;font-size:11px;border-radius:6px;max-width:130px;" onchange="applyPromptTemplate(this)" title="一键插入常用提示词模板">
+              <option value="">📝 提示词模板...</option>
+              <option value="compare">⚖️ 方案三方对比</option>
+              <option value="review">🔍 严格代码审查</option>
+              <option value="bug">🐛 Bug 根因定位</option>
+              <option value="brief">📊 大白话进展汇报</option>
+              <option value="__save__">➕ 保存当前输入为模板</option>
+            </select>
           </div>
           <div style="display:flex;gap:6px;align-items:center;">
             <button id="btnStartDiscuss" class="sm primary" onclick="startCouncilDiscuss()" title="第1轮三家独立发言 -> 第2轮互相点评收敛 -> 结束后弹出审批门由你拍板">🗣️ 三方互相讨论收敛(2轮)</button>
@@ -281,7 +292,7 @@
           </div>
         </div>
         <div style="display:flex;gap:10px;align-items:flex-end;">
-          <textarea id="chatInput" placeholder="像微信群聊一样输入你的问题、需求或讨论主题（支持多行，拖拽右下角可拉高，Ctrl+Enter 发送）..."></textarea>
+          <textarea id="chatInput" placeholder="输入问题、需求或直接 Ctrl+V 粘贴报错截图（支持多行，Ctrl+Enter 发送）..."></textarea>
           <button class="primary" style="height:42px;padding:0 22px;font-size:14px;" onclick="sendUserMsg()">发送</button>
         </div>
       </div>
@@ -866,19 +877,40 @@ function renderTask(t) {
   } else if (currentTab === 'report') {
     renderReportTab(t.id);
   } else if (currentTab === 'council') {
-    const map = {};
-    t.proposals.forEach(p => map[p.agent] = p);
-    feed.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;">
-        <span style="font-size:12.5px;color:var(--muted);">三家方案与角色投票并排对比（当前互评轮次：第 ${t.critique_round || 0} 轮）</span>
+    const pMap = {};
+    t.proposals.forEach(p => pMap[p.agent] = p);
+    const aMap = {};
+    (t.live_activity || []).forEach(a => aMap[a.agent] = a);
+    const latestMsg = {};
+    (t.messages || []).forEach(m => { if (['gemini', 'claude', 'gpt'].includes(m.sender)) latestMsg[m.sender] = m; });
+
+    feed.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+        <span style="font-size:12.5px;color:var(--muted);">⚡ ChatHub 式三列同屏对比：实时流式吐字 + 最新回复 + 角色投票（互评第 ${t.critique_round || 0} 轮）</span>
         <button class="warn sm" onclick="startCritique()">⚔️ 发起二轮互评挑刺</button>
       </div><div class="council-grid">` + ['gemini', 'claude', 'gpt'].map(ag => {
-      const p = map[ag];
-      if (!p) return `<div class="council-col ${ag}"><b>${ag.toUpperCase()}</b><span style="color:var(--muted)">尚未提交方案与投票</span></div>`;
+      const p = pMap[ag];
+      const act = aMap[ag];
+      const lm = latestMsg[ag];
+      const liveBanner = act && !act.done
+        ? `<div style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:#7dd3fc;background:var(--bg);padding:5px 8px;border-radius:7px;border:1px solid var(--border);"><span class="pulse-dot"></span><span>${escapeHtml(act.phase)} (${act.elapsed_sec}s)</span></div>`
+        : '';
+      const streamBox = act && !act.done && act.partial_text
+        ? `<div class="act-preview" style="max-height:260px;">${escapeHtml(act.partial_text)}</div>`
+        : (lm ? `<div style="max-height:320px;overflow-y:auto;padding-right:4px;">${renderMd(lm.content)}</div>` : '<span style="color:var(--muted)">暂未发言，在下方发送提问即可三列同屏对比</span>');
+      const voteMeta = p
+        ? `<div style="font-size:11px;color:var(--muted);border-top:1px solid var(--border);padding-top:5px;">🗳️ 自荐: <b>${p.preferred_role}</b>(${p.confidence}) · 👑${p.vote_commander||'-'} / 🛠️${p.vote_implementer||'-'} / 🔍${p.vote_reviewer||'-'}</div>`
+        : '';
       return `<div class="council-col ${ag}">
-        <div style="display:flex;justify-content:space-between;"><b>${ag.toUpperCase()}</b><span class="badge st-PLANNING">自荐:${p.preferred_role} (${p.confidence})</span></div>
-        <div style="font-size:11.5px;color:var(--muted);">投票：👑${p.vote_commander||'-'} / 🛠️${p.vote_implementer||'-'} / 🔍${p.vote_reviewer||'-'}</div>
-        ${renderMd(p.plan_summary)}
-        ${p.risks ? `<div style="color:#fcd34d;font-size:12px;">⚠️ 风险：${escapeHtml(p.risks)}</div>` : ''}
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <b>${ag.toUpperCase()}</b>
+          <div style="display:flex;gap:4px;">
+            ${act && !act.done ? `<button class="warn sm" onclick="redirectAgentPrompt('${ag}')">🔀 纠偏</button>` : ''}
+            <button class="sm" onclick="retryAgent('${ag}')" title="单点重跑该 AI">🔁</button>
+          </div>
+        </div>
+        ${liveBanner}
+        ${streamBox}
+        ${voteMeta}
       </div>`;
     }).join('') + `</div>`;
   } else if (currentTab === 'handoffs') {
@@ -1304,11 +1336,24 @@ function renderCmdPalette() {
   });
   const filtered = actions.filter(a => !q || a.label.toLowerCase().includes(q) || a.hint.toLowerCase().includes(q));
   window._cmdActions = filtered;
-  document.getElementById('cmdList').innerHTML = filtered.map((a, i) => `
+  const listEl = document.getElementById('cmdList');
+  listEl.innerHTML = filtered.map((a, i) => `
     <div class="cmd-item" onclick="closeModal('cmdModal');window._cmdActions[${i}].fn()">
       <span>${escapeHtml(a.label)}</span>
       <span class="mono" style="font-size:11px;color:var(--muted);">${escapeHtml(a.hint)}</span>
-    </div>`).join('') || '<div style="color:var(--muted);padding:8px;font-size:12px;">无匹配命令</div>';
+    </div>`).join('') + `<div id="cmdSearchResults"></div>`;
+  if (q.length >= 2) {
+    api('/api/search?q=' + encodeURIComponent(q)).then(res => {
+      const box = document.getElementById('cmdSearchResults');
+      if (!box || !res.results || !res.results.length) return;
+      box.innerHTML = `<div style="font-size:11px;color:var(--muted);padding:6px 4px 2px;border-top:1px solid var(--border);margin-top:4px;">🔍 历史聊天全文匹配（${res.results.length} 条）</div>` +
+        res.results.slice(0, 8).map(r => `
+          <div class="cmd-item" onclick="closeModal('cmdModal');switchRail('chat');selectTask(${r.task_id})">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:360px;"><b>#${r.task_id} [${r.sender.toUpperCase()}]</b> ${escapeHtml(r.snippet)}</span>
+            <span class="mono" style="font-size:10.5px;color:var(--muted);">${escapeHtml(r.created_at.slice(5,16))}</span>
+          </div>`).join('');
+    }).catch(() => {});
+  }
 }
 
 document.addEventListener('keydown', e => {
@@ -1577,12 +1622,107 @@ async function saveCliSettings() {
   toast('群聊引擎配置已保存');
 }
 
+let pendingAttachments = [];
+const BUILTIN_TEMPLATES = {
+  compare: '请三家分别独立分析当前问题，给出最优方案、潜在风险与工作量评估，最后互相指出对方方案的盲区。',
+  review: '请严格审查当前分支的所有代码改动：1. 找出逻辑漏洞、边界异常或安全隐患；2. 检查是否遗漏测试；3. 给出通过或打回的明确结论。',
+  bug: '请定位以下问题的根本原因（先给复现路径与根因，再给最小化修复方案，不要盲目大改无关代码）：\n',
+  brief: '请用最通俗的大白话总结当前进展：1. 已完成什么；2. 改了哪些文件；3. 卡点或下一步该点哪儿。',
+};
+
+function renderAttachmentChips() {
+  const box = document.getElementById('attChips');
+  if (!box) return;
+  if (!pendingAttachments.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  box.style.display = 'flex';
+  box.innerHTML = pendingAttachments.map((a, i) => `
+    <span class="pill ok">${a.is_image ? '🖼️' : '📎'} ${escapeHtml(a.name)} <b style="cursor:pointer;margin-left:4px;color:#fca5a5;" onclick="pendingAttachments.splice(${i},1);renderAttachmentChips()">×</b></span>
+  `).join('');
+}
+
+async function uploadSingleFile(file) {
+  if (!activeTaskId) return toast('请先选择一个任务再上传附件');
+  const reader = new FileReader();
+  reader.onload = async () => {
+    try {
+      const res = await api(`/api/tasks/${activeTaskId}/upload`, {
+        method: 'POST',
+        body: JSON.stringify({ filename: file.name || 'paste.png', content_b64: reader.result })
+      });
+      pendingAttachments.push(res);
+      renderAttachmentChips();
+      toast(`📎 已附带：${res.name}`);
+    } catch (e) { toast('上传失败: ' + e.message); }
+  };
+  reader.readAsDataURL(file);
+}
+
+function handleFilePick(files) {
+  Array.from(files || []).forEach(f => uploadSingleFile(f));
+  const inp = document.getElementById('attFileInput');
+  if (inp) inp.value = '';
+}
+
+function applyPromptTemplate(sel) {
+  const v = sel.value;
+  sel.value = '';
+  if (!v) return;
+  const inp = document.getElementById('chatInput');
+  if (v === '__save__') {
+    const txt = inp.value.trim();
+    if (!txt) return toast('请先在输入框写好内容再保存为模板');
+    const name = prompt('给这个自定义模板起个短名字：');
+    if (!name || !name.trim()) return;
+    const saved = JSON.parse(localStorage.getItem('ai_manage_tpls') || '{}');
+    saved[name.trim()] = txt;
+    localStorage.setItem('ai_manage_tpls', JSON.stringify(saved));
+    refreshCustomTemplates();
+    toast(`✅ 已保存自定义模板「${name.trim()}」`);
+    return;
+  }
+  const saved = JSON.parse(localStorage.getItem('ai_manage_tpls') || '{}');
+  const tpl = BUILTIN_TEMPLATES[v] || saved[v] || '';
+  if (tpl) {
+    inp.value = (inp.value ? inp.value + '\n' : '') + tpl;
+    inp.focus();
+  }
+}
+
+function refreshCustomTemplates() {
+  const sel = document.getElementById('tplQuickSel');
+  if (!sel) return;
+  Array.from(sel.querySelectorAll('option[data-custom="1"]')).forEach(o => o.remove());
+  const saved = JSON.parse(localStorage.getItem('ai_manage_tpls') || '{}');
+  Object.keys(saved).forEach(k => {
+    const o = document.createElement('option');
+    o.value = k; o.textContent = '⭐ ' + k; o.dataset.custom = '1';
+    sel.insertBefore(o, sel.lastElementChild);
+  });
+}
+refreshCustomTemplates();
+
+document.getElementById('chatInput').addEventListener('paste', e => {
+  const items = (e.clipboardData && e.clipboardData.items) || [];
+  for (const it of items) {
+    if (it.kind === 'file') {
+      const f = it.getAsFile();
+      if (f) { e.preventDefault(); uploadSingleFile(f); }
+    }
+  }
+});
+
 async function sendUserMsg() {
   const inp = document.getElementById('chatInput');
   const content = inp.value.trim();
-  if (!activeTaskId || !content) return;
-  const res = await api(`/api/tasks/${activeTaskId}/message`, { method: 'POST', body: JSON.stringify({ sender: 'user', content, trigger_auto_reply: true }) });
+  if (!activeTaskId || (!content && !pendingAttachments.length)) return;
+  const atts = pendingAttachments.slice();
+  const res = await api(`/api/tasks/${activeTaskId}/message`, {
+    method: 'POST',
+    body: JSON.stringify({ sender: 'user', content: content || '请查看我附带的截图/文件并分析。', attachments: atts, trigger_auto_reply: true })
+  });
   inp.value = '';
+  pendingAttachments = [];
+  renderAttachmentChips();
   renderTask(res);
   if (res.launched && res.launched.length) {
     toast(`已唤醒 ${res.launched.map(x => x.toUpperCase()).join('、')} 思考回复中...`);

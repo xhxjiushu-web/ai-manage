@@ -553,3 +553,71 @@ def compute_quality_evaluation() -> dict[str, Any]:
         best = max(role_counts[ag].items(), key=lambda kv: kv[1])
         st["best_role"] = role_cn[best[0]] if best[1] > 0 else "待积累数据"
     return {"agents": list(stats.values()), "total_tasks": len(tasks)}
+
+
+def save_task_attachment(task_id: int, filename: str, content_b64: str) -> dict[str, Any]:
+    """Saves an uploaded image or text attachment under data/uploads/task_<id>/."""
+    import base64
+    import re as _re
+
+    raw_b64 = (content_b64 or "").strip()
+    if "," in raw_b64 and raw_b64.startswith("data:"):
+        raw_b64 = raw_b64.split(",", 1)[1]
+    blob = base64.b64decode(raw_b64)
+    if len(blob) > 12 * 1024 * 1024:
+        raise ValueError("单个附件不能超过 12MB")
+
+    safe_name = _re.sub(r"[^a-zA-Z0-9._\u4e00-\u9fff-]+", "_", (filename or "attachment.png")).strip("._") or "attachment.png"
+    up_dir = ROOT_DIR / "data" / "uploads" / f"task_{task_id}"
+    up_dir.mkdir(parents=True, exist_ok=True)
+    ts_tag = int(time.time() * 1000) % 1000000
+    out_path = up_dir / f"{ts_tag}_{safe_name}"
+    out_path.write_bytes(blob)
+    is_img = out_path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+    return {
+        "ok": True,
+        "name": safe_name,
+        "path": str(out_path.resolve()),
+        "size": len(blob),
+        "is_image": is_img,
+    }
+
+
+def search_all_messages(query: str, limit: int = 25) -> list[dict[str, Any]]:
+    """Global full-text search across all tasks and historical chat messages."""
+    q = (query or "").strip()
+    if not q:
+        return []
+    like = f"%{q}%"
+    results: list[dict[str, Any]] = []
+    with db.get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT m.id, m.task_id, t.title AS task_title, t.status AS task_status,
+                   m.sender, m.content, m.created_at
+            FROM messages m
+            JOIN tasks t ON t.id = m.task_id
+            WHERE m.content LIKE ? OR t.title LIKE ?
+            ORDER BY m.id DESC
+            LIMIT ?
+            """,
+            (like, like, max(1, min(50, int(limit)))),
+        ).fetchall()
+        for r in rows:
+            txt = _strip_runtime_badge(r["content"] or "")
+            idx = txt.lower().find(q.lower())
+            if idx >= 0:
+                start = max(0, idx - 30)
+                snippet = ("..." if start > 0 else "") + txt[start:start + 130].replace("\n", " ")
+            else:
+                snippet = txt[:130].replace("\n", " ")
+            results.append({
+                "msg_id": r["id"],
+                "task_id": r["task_id"],
+                "task_title": r["task_title"],
+                "task_status": r["task_status"],
+                "sender": r["sender"],
+                "created_at": r["created_at"],
+                "snippet": snippet,
+            })
+    return results
